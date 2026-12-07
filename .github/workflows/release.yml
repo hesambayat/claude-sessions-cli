@@ -1,0 +1,37 @@
+# Pushing a tag v<version> builds a macOS binary (Apple silicon and Intel in one file) and
+# attaches it to a GitHub release. The tag must match the version in Cargo.toml.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the tag matches Cargo.toml
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          test "v$version" = "$GITHUB_REF_NAME" || { echo "Tag $GITHUB_REF_NAME, Cargo.toml $version"; exit 1; }
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
+      - run: cargo test
+      - name: Build
+        run: |
+          cargo build --release --locked --target aarch64-apple-darwin
+          cargo build --release --locked --target x86_64-apple-darwin
+          lipo -create -output claude-sessions \
+            target/aarch64-apple-darwin/release/claude-sessions \
+            target/x86_64-apple-darwin/release/claude-sessions
+          tar -czf claude-sessions-macos.tar.gz claude-sessions
+          shasum -a 256 claude-sessions-macos.tar.gz > claude-sessions-macos.tar.gz.sha256
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" claude-sessions-macos.tar.gz claude-sessions-macos.tar.gz.sha256 --generate-notes

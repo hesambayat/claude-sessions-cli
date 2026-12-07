@@ -1,0 +1,79 @@
+# claude-sessions
+
+Search every past Claude Code session from any terminal, and open one where you are.
+
+![Searching for "refund", then "cookie", in made-up sessions](demo/demo.gif)
+
+Claude Code's own `claude --resume` lists the sessions of one folder by title. This searches
+the words of every conversation in every folder, then:
+
+- **Enter** on an ended session resumes it right here, in its own folder (`claude --resume`).
+- **Enter** on a running session brings it to the front where it runs (cmux, tmux or
+  Terminal.app). A running session is never started a second time.
+- **^F** forks it: a new session that continues from it (`--fork-session`).
+
+It is one small binary with no runtime, and it only reads: nothing is sent anywhere.
+
+## Install
+
+macOS (Apple silicon and Intel):
+
+```sh
+curl -fsSL https://github.com/hesambayat/claude-sessions-cli/releases/latest/download/claude-sessions-macos.tar.gz | tar -xz
+sudo mv claude-sessions /usr/local/bin/
+```
+
+Downloaded in a browser instead, macOS blocks the unsigned binary once; allow it with
+`xattr -d com.apple.quarantine claude-sessions`.
+
+With Rust: `cargo install --git https://github.com/hesambayat/claude-sessions-cli`
+
+Needs [Claude Code](https://claude.com/claude-code) (`claude` on your PATH).
+
+## Use
+
+```sh
+claude-sessions                  # pick: type to search, enter opens, ^F forks, esc quits
+claude-sessions refund rounding  # start with a query
+claude-sessions --list refund    # plain rows for scripts: id, when, title, folder
+claude-sessions rm 0badc0de      # move a session to the Trash (Put Back restores it)
+claude-sessions --help
+```
+
+`rm` takes a full id or its first 8 characters, refuses one that matches more than one
+session, and never moves a running session.
+
+Claude Code deletes transcripts after `cleanupPeriodDays` (30 by default), so older sessions
+are gone; raise it in `~/.claude/settings.json` to keep more.
+
+## Notes
+
+- Where sessions are: `~/.claude/projects`, or `$CLAUDE_CONFIG_DIR/projects`.
+- Running sessions come from `claude agents --json`, a research preview of Claude Code.
+- cmux answers programs started outside it only when Settings, Automation allows them.
+- `NO_COLOR` turns the colours off.
+- macOS only so far. On Linux search and resume should work; bringing a running session
+  forward and `rm` will not. Untested.
+
+## Develop
+
+```sh
+cargo run -- refund      # try it
+cargo test
+cargo clippy --all-targets -- -D warnings
+cargo fmt
+```
+
+The GIF above: `cargo build --release && vhs demo/demo.tape` (needs
+[vhs](https://github.com/charmbracelet/vhs)). It records made-up sessions from `demo/env.sh`,
+never your own.
+
+Releasing: set the version in `Cargo.toml`, then push a tag `v<version>`. The release
+workflow builds the binary and attaches it to a GitHub release.
+
+The code, by what it owns: `transcripts` reads the sessions, `search` matches them, `live`
+reads what runs now, `open` decides what opening does (the "never twice" rule lives there),
+`terminals` brings a pane forward, `trash` moves sessions out, `picker` is the screen.
+
+Split out of [claude-sessions](https://github.com/hesambayat/claude-sessions), a dashboard
+for Claude Code sessions. MIT licensed.

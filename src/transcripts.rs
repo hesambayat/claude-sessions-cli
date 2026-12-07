@@ -1,0 +1,243 @@
+//! Past sessions: every transcript Claude Code kept (`<projects>/<project>/<sessionId>.jsonl`),
+//! read into what search looks through.
+//!
+//! The transcript format is internal to Claude Code, so every field is read defensively and
+//! all knowledge of its shape stays in this file.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
+
+use serde_json::Value;
+
+/// A session as search sees it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Session {
+    pub id: String,
+    pub title: String,
+    pub cwd: String,
+    pub branch: String,
+    /// When the transcript last changed, in milliseconds.
+    pub last_at: Option<u64>,
+    /// The conversation's words: your prompts and Claude's replies.
+    pub text: String,
+}
+
+/// Whether `name` is a full session id (a UUID), as transcript files are named.
+pub fn is_session_id(name: &str) -> bool {
+    let parts: Vec<&str> = name.split('-').collect();
+    parts.iter().map(|p| p.len()).eq([8, 4, 4, 4, 12]) && parts.iter().all(|p| p.chars().all(|c| c.is_ascii_hexdigit()))
+}
+
+/// The fields a transcript is read for; anything else in it is left alone.
+#[derive(Default)]
+struct Reading {
+    custom_title: String,
+    agent_name: String,
+    ai_title: String,
+    first_prompt: String,
+    cwd: String,
+    branch: String,
+    words: Vec<String>,
+}
+
+/// What search keeps of a transcript: title, folder, branch and the conversation's words.
+/// `None` when it holds no words. `id` and `last_at` are left for the caller.
+pub fn read_transcript(text: &str) -> Option<Session> {
+    let mut r = Reading::default();
+    for line in text.lines() {
+        // Cheap pre-filter: most lines are tool output or bookkeeping.
+        if !["\"type\":\"user\"", "\"type\":\"assistant\"", "-title\"", "\"type\":\"agent-name\""]
+            .iter()
+            .any(|tag| line.contains(tag))
+        {
+            continue;
+        }
+        let Ok(entry) = serde_json::from_str::<Value>(line) else { continue }; // a line being written now
+        let string = |key: &str| entry.get(key).and_then(Value::as_str).unwrap_or("").to_string();
+        match entry.get("type").and_then(Value::as_str) {
+            Some("custom-title") => keep(&mut r.custom_title, string("customTitle")),
+            Some("agent-name") => keep(&mut r.agent_name, string("agentName")),
+            Some("ai-title") => keep(&mut r.ai_title, string("aiTitle")),
+            Some(kind @ ("user" | "assistant")) => {
+                // Subagents, injected context and compaction summaries are not the conversation.
+                let flagged = |key: &str| entry.get(key).and_then(Value::as_bool).unwrap_or(false);
+                if flagged("isSidechain") || flagged("isMeta") || flagged("isCompactSummary") {
+                    continue;
+                }
+                keep(&mut r.cwd, string("cwd"));
+                keep(&mut r.branch, string("gitBranch"));
+                let said = message_text(entry.pointer("/message/content"));
+                if said.is_empty() {
+                    continue;
+                }
+                if kind == "user" && r.first_prompt.is_empty() && !said.starts_with('<') {
+                    r.first_prompt = one_line(&said);
+                }
+                r.words.push(said);
+            }
+            _ => {}
+        }
+    }
+    if r.words.is_empty() {
+        return None;
+    }
+    let named = [&r.custom_title, &r.agent_name, &r.ai_title].into_iter().find(|t| !t.is_empty());
+    let title = match named {
+        Some(name) => one_line(name),
+        None => r.first_prompt.chars().take(80).collect(),
+    };
+    Some(Session { id: String::new(), title, cwd: r.cwd, branch: r.branch, last_at: None, text: r.words.join("\n\n") })
+}
+
+/// Replaces `field` only with a value that says something: a later empty value keeps the last one.
+fn keep(field: &mut String, value: String) {
+    if !value.is_empty() {
+        *field = value;
+    }
+}
+
+fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The words of one message: a string, or the text blocks of a list. Tool calls, tool
+/// results, thinking and attachments are left out.
+fn message_text(content: Option<&Value>) -> String {
+    match content {
+        Some(Value::String(text)) => clean(text),
+        Some(Value::Array(blocks)) => blocks
+            .iter()
+            .filter(|b| b.get("type").and_then(Value::as_str) == Some("text"))
+            .filter_map(|b| b.get("text").and_then(Value::as_str))
+            .map(clean)
+            .filter(|t| !t.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => String::new(),
+    }
+}
+
+/// Without what Claude Code adds to a turn: `<system-reminder>` blocks go whole; other tags
+/// (`<command-name>`, `<task-notification>`) go, and the words inside them stay searchable.
+fn clean(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find('<') {
+        out.push_str(&rest[..start]);
+        let tail = &rest[start..];
+        if let Some(body) = tail.strip_prefix("<system-reminder>") {
+            rest = body.find("</system-reminder>").map_or("", |end| &body[end + "</system-reminder>".len()..]);
+        } else if let Some(len) = tag_len(tail) {
+            out.push(' ');
+            rest = &tail[len..];
+        } else {
+            out.push('<');
+            rest = &tail[1..];
+        }
+    }
+    out.push_str(rest);
+    out.trim().to_string()
+}
+
+/// The length of a tag such as `<b>`, `</command-name>` at the start of `text`, if one is there.
+fn tag_len(text: &str) -> Option<usize> {
+    let inner = text.strip_prefix("</").or_else(|| text.strip_prefix('<'))?;
+    let mut chars = inner.char_indices();
+    let (_, first) = chars.next()?;
+    if !first.is_ascii_alphabetic() {
+        return None;
+    }
+    for (index, c) in chars {
+        if c == '>' {
+            return Some(text.len() - inner.len() + index + 1);
+        }
+        if !(c.is_ascii_alphanumeric() || c == '_' || c == '-') {
+            return None;
+        }
+    }
+    None
+}
+
+/// Each project folder and the names in it.
+pub fn project_listings(projects: &Path) -> Vec<(PathBuf, Vec<String>)> {
+    let Ok(entries) = fs::read_dir(projects) else { return Vec::new() };
+    entries
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .map(|e| {
+            let names = fs::read_dir(e.path())
+                .map(|names| names.flatten().map(|n| n.file_name().to_string_lossy().into_owned()).collect())
+                .unwrap_or_default();
+            (e.path(), names)
+        })
+        .collect()
+}
+
+/// Every session that left a transcript, ended or not. Claude Code deletes transcripts after
+/// `cleanupPeriodDays` (30 by default), so older sessions are gone.
+pub fn past_sessions(projects: &Path) -> Vec<Session> {
+    let mut sessions = Vec::new();
+    for (dir, names) in project_listings(projects) {
+        for name in names {
+            // Top-level transcripts only: subagents keep theirs in a folder of the session's own.
+            let Some(id) = name.strip_suffix(".jsonl").filter(|id| is_session_id(id)) else { continue };
+            let path = dir.join(&name);
+            let Ok(text) = fs::read_to_string(&path) else { continue }; // unreadable or gone meanwhile
+            let Some(mut session) = read_transcript(&text) else { continue };
+            session.id = id.to_string();
+            session.last_at = fs::metadata(&path)
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_millis() as u64);
+            sessions.push(session);
+        }
+    }
+    sessions
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn line(value: serde_json::Value) -> String {
+        value.to_string()
+    }
+
+    #[test]
+    fn keeps_the_conversation_words_and_a_title_and_nothing_else() {
+        let text = [
+            line(serde_json::json!({"type":"user","cwd":"/work/app","gitBranch":"main","message":{"content":"Fix the <b>refund</b> rounding<system-reminder>secret</system-reminder>"}})),
+            line(serde_json::json!({"type":"assistant","message":{"content":[{"type":"text","text":"Done."},{"type":"tool_use","name":"Bash"}]}})),
+            line(serde_json::json!({"type":"user","isMeta":true,"message":{"content":"injected"}})),
+            line(serde_json::json!({"type":"user","isSidechain":true,"message":{"content":"subagent"}})),
+            "{\"type\":\"user\",\"message\":".to_string(), // being written
+        ]
+        .join("\n");
+        let read = read_transcript(&text).unwrap();
+        assert_eq!(read.title, "Fix the refund rounding");
+        assert_eq!(read.cwd, "/work/app");
+        assert_eq!(read.branch, "main");
+        assert_eq!(read.text, "Fix the  refund  rounding\n\nDone.");
+    }
+
+    #[test]
+    fn a_title_set_in_claude_code_wins_over_the_first_prompt() {
+        let text = [
+            line(serde_json::json!({"type":"user","message":{"content":"hello"}})),
+            line(serde_json::json!({"type":"ai-title","aiTitle":"Greeting"})),
+            line(serde_json::json!({"type":"custom-title","customTitle":"My  name"})),
+        ]
+        .join("\n");
+        assert_eq!(read_transcript(&text).unwrap().title, "My name");
+        assert_eq!(read_transcript(""), None);
+    }
+
+    #[test]
+    fn session_ids_are_uuids() {
+        assert!(is_session_id("aa9d7fc7-4621-4ac4-93dd-bf8227cf0fc3"));
+        assert!(!is_session_id("aa9d7fc7"));
+        assert!(!is_session_id("../../etc/passwd"));
+    }
+}

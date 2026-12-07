@@ -1,0 +1,22 @@
+[package]
+name = "claude-sessions"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+description = "Search every past Claude Code session from any terminal, and open one where you are."
+license = "MIT"
+repository = "https://github.com/hesambayat/claude-sessions-cli"
+readme = "README.md"
+keywords = ["claude", "claude-code", "cli", "search", "sessions"]
+categories = ["command-line-utilities"]
+
+[dependencies]
+anyhow = "1.0.105"
+clap = { version = "4.6.10", features = ["derive"] }
+crossterm = "0.29.0"
+serde_json = "1.0.157"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
