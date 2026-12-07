@@ -18,35 +18,28 @@ only when you run `rm` or `keep`.
 
 ## Install
 
-One file, nothing else to install. Download the one for your system, then put it on your PATH.
-Each starts in a fresh temporary folder, so it cannot clash with anything named
-`claude-sessions` where you are.
+One file, nothing else to install. Pick your system: the line puts `claude-sessions` in
+`/usr/local/bin`.
 
 ### macOS (Apple silicon and Intel)
 
 ```sh
-cd "$(mktemp -d)"
-curl -fsSL https://github.com/hesambayat/claude-sessions-cli/releases/latest/download/claude-sessions-macos.tar.gz | tar -xz
-sudo mv claude-sessions /usr/local/bin/
+curl -fsSL https://github.com/hesambayat/claude-sessions-cli/releases/latest/download/claude-sessions-macos.tar.gz | sudo tar -xz -C /usr/local/bin claude-sessions
 ```
 
 A binary downloaded in a browser instead is blocked once as unsigned; allow it with
-`xattr -d com.apple.quarantine claude-sessions`.
+`xattr -d com.apple.quarantine /usr/local/bin/claude-sessions`.
 
 ### Linux x86_64
 
 ```sh
-cd "$(mktemp -d)"
-curl -fsSL https://github.com/hesambayat/claude-sessions-cli/releases/latest/download/claude-sessions-linux-x86_64.tar.gz | tar -xz
-sudo mv claude-sessions /usr/local/bin/
+curl -fsSL https://github.com/hesambayat/claude-sessions-cli/releases/latest/download/claude-sessions-linux-x86_64.tar.gz | sudo tar -xz -C /usr/local/bin claude-sessions
 ```
 
 ### Linux arm64
 
 ```sh
-cd "$(mktemp -d)"
-curl -fsSL https://github.com/hesambayat/claude-sessions-cli/releases/latest/download/claude-sessions-linux-arm64.tar.gz | tar -xz
-sudo mv claude-sessions /usr/local/bin/
+curl -fsSL https://github.com/hesambayat/claude-sessions-cli/releases/latest/download/claude-sessions-linux-arm64.tar.gz | sudo tar -xz -C /usr/local/bin claude-sessions
 ```
 
 ### From source
