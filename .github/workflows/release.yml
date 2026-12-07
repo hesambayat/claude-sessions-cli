@@ -1,5 +1,8 @@
-# Pushing a tag v<version> builds a macOS binary (Apple silicon and Intel in one file) and
-# attaches it to a GitHub release. The tag must match the version in Cargo.toml.
+# Pushing a tag v<version> builds a binary for each system and attaches them all to one GitHub
+# release. The tag must match the version in Cargo.toml.
+#   claude-sessions-macos.tar.gz         Apple silicon and Intel in one file
+#   claude-sessions-linux-x86_64.tar.gz  static (musl): runs on any distribution
+#   claude-sessions-linux-arm64.tar.gz   static (musl)
 name: Release
 
 on:
@@ -10,8 +13,14 @@ permissions:
   contents: write
 
 jobs:
-  release:
-    runs-on: macos-15
+  build:
+    strategy:
+      matrix:
+        include:
+          - { os: macos-15, name: macos }
+          - { os: ubuntu-24.04, name: linux-x86_64, target: x86_64-unknown-linux-musl }
+          - { os: ubuntu-24.04-arm, name: linux-arm64, target: aarch64-unknown-linux-musl }
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - name: Check the tag matches Cargo.toml
@@ -20,18 +29,39 @@ jobs:
           test "v$version" = "$GITHUB_REF_NAME" || { echo "Tag $GITHUB_REF_NAME, Cargo.toml $version"; exit 1; }
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-apple-darwin, x86_64-apple-darwin
+          targets: ${{ matrix.target || 'aarch64-apple-darwin, x86_64-apple-darwin' }}
       - run: cargo test
-      - name: Build
+      - name: Build (macOS)
+        if: matrix.name == 'macos'
         run: |
           cargo build --release --locked --target aarch64-apple-darwin
           cargo build --release --locked --target x86_64-apple-darwin
           lipo -create -output claude-sessions \
             target/aarch64-apple-darwin/release/claude-sessions \
             target/x86_64-apple-darwin/release/claude-sessions
-          tar -czf claude-sessions-macos.tar.gz claude-sessions
-          shasum -a 256 claude-sessions-macos.tar.gz > claude-sessions-macos.tar.gz.sha256
+      - name: Build (Linux)
+        if: matrix.name != 'macos'
+        run: |
+          sudo apt-get install -y musl-tools
+          cargo build --release --locked --target ${{ matrix.target }}
+          cp target/${{ matrix.target }}/release/claude-sessions .
+      - name: Package
+        run: |
+          tar -czf claude-sessions-${{ matrix.name }}.tar.gz claude-sessions
+          shasum -a 256 claude-sessions-${{ matrix.name }}.tar.gz > claude-sessions-${{ matrix.name }}.tar.gz.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: claude-sessions-${{ matrix.name }}.tar.gz*
+
+  release:
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" claude-sessions-macos.tar.gz claude-sessions-macos.tar.gz.sha256 --generate-notes
+        run: gh release create "$GITHUB_REF_NAME" claude-sessions-*.tar.gz* --repo "$GITHUB_REPOSITORY" --generate-notes

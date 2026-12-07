@@ -1,6 +1,7 @@
 //! Moving a session to the Trash: its transcript (`<id>.jsonl`) and its folder (`<id>/`, with
-//! subagent transcripts and large tool results), in whichever project folder they are. macOS's
-//! `trash` command moves them as Finder does, so Put Back restores them.
+//! subagent transcripts and large tool results), in whichever project folder they are. They go
+//! where the desktop's own Trash is, so it can restore them: macOS's `trash` (Finder's Put
+//! Back), or on Linux `gio trash` or trash-cli's `trash-put` (the freedesktop.org Trash).
 //!
 //! Invariant: only the files of exactly one session, found by at least MIN_PREFIX characters of
 //! its id, and never while it runs: Claude Code would keep writing into the Trash.
@@ -15,7 +16,32 @@ use crate::system::output;
 use crate::transcripts::{is_session_id, project_listings};
 
 pub const MIN_PREFIX: usize = 8;
-const TRASH_BIN: &str = "/usr/bin/trash"; // macOS 15 and newer
+
+/// The commands that move files to the Trash here, the first one found is used.
+#[cfg(target_os = "macos")]
+const TRASH_COMMANDS: &[&[&str]] = &[&["/usr/bin/trash"]]; // macOS 15 and newer
+#[cfg(not(target_os = "macos"))]
+const TRASH_COMMANDS: &[&[&str]] = &[&["gio", "trash"], &["trash-put"]];
+
+fn not_installed(error: &anyhow::Error) -> bool {
+    error.root_cause().downcast_ref::<std::io::Error>().is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+}
+
+/// Moves `paths` to the Trash with the first command that is installed.
+fn move_to_trash(paths: &[&str]) -> Result<()> {
+    for command in TRASH_COMMANDS {
+        let (program, first) = command.split_first().expect("a command has a program");
+        let args: Vec<&str> = first.iter().chain(paths).copied().collect();
+        match output(program, &args) {
+            Ok(_) => return Ok(()),
+            // Not installed: try the next one. Installed but failed: that is the answer.
+            Err(error) if not_installed(&error) => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    let names: Vec<String> = TRASH_COMMANDS.iter().map(|c| c.join(" ")).collect();
+    bail!("no Trash command found: install one of {}", names.join(", "))
+}
 
 /// The sessions whose id starts with `prefix` (any case): session id -> its files.
 pub fn session_files(listings: &[(PathBuf, Vec<String>)], prefix: &str) -> BTreeMap<String, Vec<PathBuf>> {
@@ -48,7 +74,7 @@ pub fn trash(prefix: &str, projects: &Path, live: &Live) -> Result<String> {
         bail!("still running, not moved: {id}");
     }
     let paths: Vec<&str> = files.iter().filter_map(|p| p.to_str()).collect();
-    output(TRASH_BIN, &paths)?;
+    move_to_trash(&paths)?;
     Ok(id)
 }
 

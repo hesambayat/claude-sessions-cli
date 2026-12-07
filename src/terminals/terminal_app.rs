@@ -26,6 +26,9 @@ end run"#;
 /// Brings forward the Terminal.app tab that owns `tty`. False when none does. Terminal.app is
 /// only asked when it already runs, so this never launches it.
 pub fn focus_tab(tty: &str) -> Result<bool> {
+    if !cfg!(target_os = "macos") {
+        return Ok(false);
+    }
     let valid =
         tty.strip_prefix("/dev/tty").is_some_and(|rest| rest.chars().all(|c| c.is_ascii_alphanumeric() || c == '.'));
     if !valid || output("pgrep", &["-x", "Terminal"]).is_err() {

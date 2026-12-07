@@ -16,17 +16,25 @@ It is one small binary with no runtime, and it only reads: nothing is sent anywh
 
 ## Install
 
-macOS (Apple silicon and Intel):
+One file, nothing else to install. Pick yours:
 
 ```sh
+# macOS (Apple silicon and Intel)
 curl -fsSL https://github.com/hesambayat/claude-sessions-cli/releases/latest/download/claude-sessions-macos.tar.gz | tar -xz
-sudo mv claude-sessions /usr/local/bin/
+
+# Linux x86_64
+curl -fsSL https://github.com/hesambayat/claude-sessions-cli/releases/latest/download/claude-sessions-linux-x86_64.tar.gz | tar -xz
+
+# Linux arm64
+curl -fsSL https://github.com/hesambayat/claude-sessions-cli/releases/latest/download/claude-sessions-linux-arm64.tar.gz | tar -xz
 ```
 
-Downloaded in a browser instead, macOS blocks the unsigned binary once; allow it with
+Then put it on your PATH: `sudo mv claude-sessions /usr/local/bin/`
+
+On macOS, a binary downloaded in a browser instead is blocked once as unsigned; allow it with
 `xattr -d com.apple.quarantine claude-sessions`.
 
-With Rust: `cargo install --git https://github.com/hesambayat/claude-sessions-cli`
+From source, with Rust: `cargo install --git https://github.com/hesambayat/claude-sessions-cli`
 
 Needs [Claude Code](https://claude.com/claude-code) (`claude` on your PATH).
 
@@ -52,8 +60,6 @@ are gone; raise it in `~/.claude/settings.json` to keep more.
 - Running sessions come from `claude agents --json`, a research preview of Claude Code.
 - cmux answers programs started outside it only when Settings, Automation allows them.
 - `NO_COLOR` turns the colours off.
-- macOS only so far. On Linux search and resume should work; bringing a running session
-  forward and `rm` will not. Untested.
 
 ## Develop
 

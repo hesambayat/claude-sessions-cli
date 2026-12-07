@@ -124,7 +124,8 @@ pub fn locate(
             let mut parts = line.split_whitespace();
             let pid = parts.next()?.parse().ok()?;
             let tty = parts.next()?;
-            if tty == "??" || tty == "-" {
+            // No terminal: "??" on macOS, "?" on Linux.
+            if tty.starts_with('?') || tty == "-" {
                 return None;
             }
             let tty = if tty.starts_with("/dev/") { tty.to_string() } else { format!("/dev/{tty}") };
@@ -194,7 +195,7 @@ mod tests {
     #[test]
     fn locate_finds_tmux_then_cmux_then_a_bare_tty_and_attach_clients() {
         let mut live = parse_agents(AGENTS).unwrap();
-        let ps = "10 ttys001 claude\n20 ?? claude --bg\n40 ttys003 /usr/local/bin/claude\n99 ttys009 /opt/bin/claude attach bg2\n98 ttys008 vim claude attach.md";
+        let ps = "10 ttys001 claude\n20 ? claude --bg\n40 ttys003 /usr/local/bin/claude\n99 ttys009 /opt/bin/claude attach bg2\n98 ttys008 vim claude attach.md";
         let tmux =
             HashMap::from([("/dev/ttys001".to_string(), tmux::Pane { id: "%3".into(), label: "work:1.0".into() })]);
         let cmux = HashMap::from([(
