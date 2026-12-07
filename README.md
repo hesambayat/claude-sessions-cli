@@ -12,29 +12,42 @@ the words of every conversation in every folder, then:
   Terminal.app). A running session is never started a second time.
 - **^F** forks it: a new session that continues from it (`--fork-session`).
 
-It is one small binary with no runtime, and it only reads: nothing is sent anywhere.
+It is one small binary with no runtime. It never sends anything anywhere, and changes files
+only when you run `rm` or `keep`.
 
 ## Install
 
-One file, nothing else to install. Pick yours:
+One file, nothing else to install. Download the one for your system, then put it on your PATH.
+
+### macOS (Apple silicon and Intel)
 
 ```sh
-# macOS (Apple silicon and Intel)
 curl -fsSL https://github.com/hesambayat/claude-sessions-cli/releases/latest/download/claude-sessions-macos.tar.gz | tar -xz
-
-# Linux x86_64
-curl -fsSL https://github.com/hesambayat/claude-sessions-cli/releases/latest/download/claude-sessions-linux-x86_64.tar.gz | tar -xz
-
-# Linux arm64
-curl -fsSL https://github.com/hesambayat/claude-sessions-cli/releases/latest/download/claude-sessions-linux-arm64.tar.gz | tar -xz
+sudo mv claude-sessions /usr/local/bin/
 ```
 
-Then put it on your PATH: `sudo mv claude-sessions /usr/local/bin/`
-
-On macOS, a binary downloaded in a browser instead is blocked once as unsigned; allow it with
+A binary downloaded in a browser instead is blocked once as unsigned; allow it with
 `xattr -d com.apple.quarantine claude-sessions`.
 
-From source, with Rust: `cargo install --git https://github.com/hesambayat/claude-sessions-cli`
+### Linux x86_64
+
+```sh
+curl -fsSL https://github.com/hesambayat/claude-sessions-cli/releases/latest/download/claude-sessions-linux-x86_64.tar.gz | tar -xz
+sudo mv claude-sessions /usr/local/bin/
+```
+
+### Linux arm64
+
+```sh
+curl -fsSL https://github.com/hesambayat/claude-sessions-cli/releases/latest/download/claude-sessions-linux-arm64.tar.gz | tar -xz
+sudo mv claude-sessions /usr/local/bin/
+```
+
+### From source
+
+```sh
+cargo install --git https://github.com/hesambayat/claude-sessions-cli
+```
 
 Needs [Claude Code](https://claude.com/claude-code) (`claude` on your PATH).
 
@@ -44,13 +57,18 @@ Needs [Claude Code](https://claude.com/claude-code) (`claude` on your PATH).
 claude-sessions                  # pick: type to search, enter opens, ^F forks, esc quits
 claude-sessions refund rounding  # start with a query
 claude-sessions --list refund    # plain rows for scripts: id, when, title, folder
-claude-sessions rm 0badc0de      # move a session to the Trash (Put Back restores it)
-claude-sessions keep              # how long Claude Code keeps sessions; keep 365 to change it
+claude-sessions rm 0badc0de      # move a session to the Trash, where it can be restored
+claude-sessions keep             # how long Claude Code keeps sessions; keep 365 to change it
 claude-sessions --help
 ```
 
-`rm` takes a full id or its first 8 characters, refuses one that matches more than one
-session, and never moves a running session.
+`rm` takes a full id or 8 or more of its first characters, refuses one that matches more than
+one session, and never moves a running session. It moves the transcript and the session's
+folder with macOS's `trash` (macOS 15 and newer), or on Linux `gio trash` or `trash-put`.
+
+For scripts: output that is piped lists, as `--list` does, one tab-separated row a match. The
+exit code is 0 when something matched, 1 when nothing did (as grep), 2 on an error. A query
+that is a command's name goes after `--`: `claude-sessions -- keep going`.
 
 Claude Code quietly deletes sessions it has not used for 30 days, each time it starts. Few
 people know. `claude-sessions keep` shows the setting (`cleanupPeriodDays`) and `keep 365` sets
@@ -62,6 +80,8 @@ it, changing nothing else in Claude Code's `settings.json`. A session already de
 - Running sessions come from `claude agents --json`, a research preview of Claude Code.
 - cmux answers programs started outside it only when Settings, Automation allows them.
 - `NO_COLOR` turns the colours off.
+- Every program it asks (`claude`, `ps`, tmux, cmux, `osascript`) has a few seconds to answer,
+  so a hung one cannot hang the picker.
 
 ## Develop
 
@@ -72,6 +92,12 @@ cargo clippy --all-targets -- -D warnings
 cargo fmt
 ```
 
+Unit tests sit beside the code they test (`#[cfg(test)] mod tests`), against its pure parts:
+parsers, search, the screen, what opening does. `src/test_support.rs` holds what they share.
+`tests/cli.rs` runs the built binary end to end against a made-up Claude Code folder and a
+stand-in `claude`. No test reads your own sessions. `CLAUDE_SESSIONS_CLAUDE_BIN` and
+`CLAUDE_SESSIONS_CMUX_BIN` point it at other `claude` and `cmux` programs.
+
 The GIF above: `cargo build --release && vhs demo/demo.tape` (needs
 [vhs](https://github.com/charmbracelet/vhs)). It records made-up sessions from `demo/env.sh`,
 never your own.
@@ -80,8 +106,9 @@ Releasing: set the version in `Cargo.toml`, then push a tag `v<version>`. The re
 workflow builds the binary and attaches it to a GitHub release.
 
 The code, by what it owns: `transcripts` reads the sessions, `search` matches them, `live`
-reads what runs now, `open` decides what opening does (the "never twice" rule lives there),
-`terminals` brings a pane forward, `trash` moves sessions out, `picker` is the screen.
+reads what runs now, `open` opens one (the "never twice" rule lives there), `terminals` knows
+where a terminal is and brings it forward, `trash` moves sessions out, `retention` is
+`keep`, `picker` is the screen, `system` runs other programs.
 
 Split out of [claude-sessions](https://github.com/hesambayat/claude-sessions), a dashboard
 for Claude Code sessions. MIT licensed.

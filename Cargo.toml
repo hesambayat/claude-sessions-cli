@@ -15,8 +15,16 @@ anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive"] }
 crossterm = "0.29.0"
 serde_json = { version = "1.0.157", features = ["preserve_order"] }
+unicode-width = "0.2.3"
 
 [profile.release]
 lto = true
 codegen-units = 1
 strip = true
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+dbg_macro = "warn"
+todo = "warn"

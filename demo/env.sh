@@ -13,7 +13,8 @@ session() {
     printf '{"type":"%s","cwd":"%s","gitBranch":"%s","message":{"content":"%s"}}\n' "$role" "$cwd" "$branch" "$said" >>"$file"
     if [ "$role" = user ]; then role=assistant; else role=user; fi
   done
-  touch -t "$(date -v-"${minutes}"M +%Y%m%d%H%M)" "$file"
+  # BSD date (macOS), else GNU date (Linux).
+  touch -t "$(date -v-"${minutes}"M +%Y%m%d%H%M 2>/dev/null || date -d "-${minutes} minutes" +%Y%m%d%H%M)" "$file"
 }
 
 session 4f1c2a9e-1b7d-4c3e-9a51-2d8e6f0b7c11 checkout-api /Users/demo/Projects/backend fix/refunds 120 \

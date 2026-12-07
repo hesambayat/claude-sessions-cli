@@ -1,4 +1,10 @@
 //! claude-sessions: search every past Claude Code session from any terminal, and open one here.
+//!
+//! Exit codes: 0 done; 1 nothing matched (`--list`, as grep) or a session was not moved
+//! (`rm`); 2 an error, or arguments clap refused.
+
+#[cfg(not(unix))]
+compile_error!("claude-sessions runs on macOS and Linux: opening a session replaces the process (exec)");
 
 mod live;
 mod open;
@@ -7,6 +13,8 @@ mod retention;
 mod search;
 mod system;
 mod terminals;
+#[cfg(test)]
+mod test_support;
 mod text;
 mod transcripts;
 mod trash;
@@ -17,8 +25,10 @@ use std::process::ExitCode;
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 
+use crate::search::{index_all, search};
 use crate::system::{home, now_ms, projects_dir, settings_file};
 use crate::text::{ago, printable, short_path};
+use crate::transcripts::Session;
 
 const AFTER_HELP: &str = "\
 In the picker:
@@ -31,7 +41,8 @@ In the picker:
   esc, ^C     quit
 
 Claude Code deletes sessions it has not used for 30 days, unless told otherwise: see
-claude-sessions keep. A query that starts with - goes after --: claude-sessions -- -x";
+claude-sessions keep. A query that starts with - or is a command's name (rm, keep, help) goes
+after --: claude-sessions -- keep going";
 
 #[derive(Parser)]
 #[command(version, about, after_help = AFTER_HELP, args_conflicts_with_subcommands = true)]
@@ -51,8 +62,9 @@ struct Cli {
 enum Command {
     /// Move sessions to the Trash
     ///
-    /// Moves each session's transcript to the Trash; Finder's Put Back restores it. An id can
-    /// be its first 8 characters. A running session is never moved.
+    /// Moves each session's transcript and its folder to the Trash, where your desktop's Trash
+    /// can restore them. An id can be 8 or more of its first characters. A running session is
+    /// never moved.
     Rm {
         #[arg(required = true, value_name = "ID")]
         ids: Vec<String>,
@@ -81,7 +93,7 @@ fn main() -> ExitCode {
             } else {
                 picker::run(query).map(|said| {
                     if let Some(said) = said {
-                        println!("{said}");
+                        println!("{}", printable(&said));
                     }
                     ExitCode::SUCCESS
                 })
@@ -89,39 +101,50 @@ fn main() -> ExitCode {
         }
     };
     result.unwrap_or_else(|error| {
-        eprintln!("claude-sessions: {error:#}");
-        ExitCode::FAILURE
+        eprintln!("claude-sessions: {}", printable(&format!("{error:#}")));
+        ExitCode::from(2)
     })
 }
 
 /// The matches as plain rows. Fails (exit 1) when nothing matched, as grep does.
 fn list(query: &str) -> Result<ExitCode> {
-    let sessions = transcripts::past_sessions(&projects_dir());
-    let (_, results) = search::search(&sessions, query, usize::MAX);
-    let (home, now) = (home(), now_ms());
+    let index = index_all(transcripts::past_sessions(&projects_dir()?));
+    let results = search(&index, None, query, usize::MAX);
+    let sessions: Vec<&Session> = results.hits.iter().map(|hit| &index[hit.index].session).collect();
     let mut out = std::io::stdout().lock();
-    for found in &results {
-        let s = found.session;
-        let row = [s.id.clone(), ago(s.last_at, now), printable(&s.title), short_path(&s.cwd, &home)];
+    for row in rows(&sessions, &home(), now_ms()) {
         // A closed pipe (`| head`) ends the listing; it is not an error.
-        if writeln!(out, "{}", row.join("\t")).is_err() {
+        if writeln!(out, "{row}").is_err() {
             break;
         }
     }
-    Ok(if results.is_empty() { ExitCode::FAILURE } else { ExitCode::SUCCESS })
+    Ok(if sessions.is_empty() { ExitCode::FAILURE } else { ExitCode::SUCCESS })
 }
 
-/// Moves each session to the Trash. Which sessions run is read once, before any is moved;
-/// without a reading, none is.
+/// One tab-separated line a session: id, when, title, folder. Every field is printable and
+/// has no tab, so a row is always one line of four fields.
+fn rows(sessions: &[&Session], home: &str, now: u64) -> Vec<String> {
+    let field = |text: &str| printable(text).replace('\t', " ");
+    sessions
+        .iter()
+        .map(|s| [s.id.clone(), ago(s.last_at, now), field(&s.title), field(&short_path(&s.cwd, home))].join("\t"))
+        .collect()
+}
+
+/// Moves each session to the Trash. Every id is checked first; then which sessions run is read
+/// once, before any is moved; without a reading, none is.
 fn remove(ids: &[String]) -> Result<ExitCode> {
+    for id in ids {
+        trash::check_prefix(id)?;
+    }
     let live = live::read()?;
-    let projects = projects_dir();
+    let projects = projects_dir()?;
     let mut failed = false;
     for id in ids {
         match trash::trash(id, &projects, &live) {
             Ok(full) => println!("trashed: {full}"),
             Err(error) => {
-                eprintln!("claude-sessions: {error:#}");
+                eprintln!("claude-sessions: {}", printable(&format!("{error:#}")));
                 failed = true;
             }
         }
@@ -131,7 +154,7 @@ fn remove(ids: &[String]) -> Result<ExitCode> {
 
 /// Shows or sets how long Claude Code keeps sessions.
 fn keep(days: Option<u64>) -> Result<ExitCode> {
-    let settings = settings_file();
+    let settings = settings_file()?;
     match days {
         Some(days) => {
             retention::set_days(&settings, days)?;
@@ -150,4 +173,46 @@ fn keep(days: Option<u64>) -> Result<ExitCode> {
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::CommandFactory;
+
+    fn parse(args: &[&str]) -> Result<Cli, clap::Error> {
+        Cli::try_parse_from(std::iter::once("claude-sessions").chain(args.iter().copied()))
+    }
+
+    #[test]
+    fn the_command_line_definition_is_valid() {
+        Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn words_are_a_query_and_command_names_are_commands_unless_after_dashes() {
+        assert_eq!(parse(&["refund", "rounding"]).unwrap().query, ["refund", "rounding"]);
+        assert!(matches!(parse(&["keep"]).unwrap().command, Some(Command::Keep { days: None })));
+        assert!(matches!(parse(&["keep", "365"]).unwrap().command, Some(Command::Keep { days: Some(365) })));
+        let dashed = parse(&["--", "keep", "going"]).unwrap();
+        assert!(dashed.command.is_none());
+        assert_eq!(dashed.query, ["keep", "going"]);
+    }
+
+    #[test]
+    fn out_of_range_days_and_rm_without_ids_are_refused() {
+        assert!(parse(&["keep", "0"]).is_err());
+        assert!(parse(&["keep", "36501"]).is_err());
+        assert!(parse(&["rm"]).is_err());
+        let listed = parse(&["--list", "rm", "x"]).unwrap();
+        assert!(listed.command.is_none() && listed.query == ["rm", "x"], "after a flag, words are the query");
+    }
+
+    #[test]
+    fn a_row_is_one_line_of_four_fields_whatever_the_title_holds() {
+        let mut session = test_support::session("aa9d7fc7-4621-4ac4-93dd-bf8227cf0fc3", "a\tb\nc\x1b[31m", "", 1);
+        session.cwd = "/Users/me/x\ty".into();
+        let rows = rows(&[&session], "/Users/me", 1);
+        assert_eq!(rows, ["aa9d7fc7-4621-4ac4-93dd-bf8227cf0fc3\tjust now\ta b c [31m\t~/x y"]);
+    }
 }

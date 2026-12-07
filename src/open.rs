@@ -4,16 +4,51 @@
 //! read at the moment it is opened, not when the picker started: a running one is brought to the
 //! front where it runs (a background one no terminal shows is attached here); only one with no
 //! process is resumed here. A fork is a new session, so it is safe either way.
+//!
+//! A race remains: a session resumed elsewhere between that reading and the `exec` here (by
+//! another picker, or by hand) runs twice. The window is the few calls that read what runs.
 
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::Command;
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 
-use crate::live::{Live, LiveSession};
+use crate::live::{self, Live, LiveSession};
 use crate::system::claude_bin;
+use crate::terminals;
 use crate::transcripts::Session;
+
+/// What opening did, or has left to do.
+#[derive(Debug)]
+pub enum Opened {
+    /// A running session was brought to the front: what to tell the user.
+    Focused(String),
+    /// `claude <args>` is to run here, in `cwd`: see `exec_here`.
+    Run { cwd: String, args: Vec<String> },
+}
+
+/// Opens `session` (or forks it), reading what runs now. Fails, opening nothing, when that
+/// cannot be read, when its terminal cannot be brought forward, or when its folder is gone.
+pub fn open(session: &Session, fork: bool, home: &str) -> Result<Opened> {
+    let live = if fork {
+        Live::default() // a fork is a new session: what runs does not matter
+    } else {
+        live::read().context("cannot tell whether it is running, so it was not opened")?
+    };
+    match plan(session, &live, fork, home) {
+        Plan::Focus(running) => {
+            let Some(location) = &running.location else { bail!("it is running, but no terminal shows it") };
+            terminals::focus(location).map(Opened::Focused).context("it is running, but could not be brought forward")
+        }
+        Plan::Here { cwd, args } => {
+            if !Path::new(&cwd).is_dir() {
+                bail!("its folder is gone: {cwd}");
+            }
+            Ok(Opened::Run { cwd, args })
+        }
+    }
+}
 
 #[derive(Debug, PartialEq)]
 pub enum Plan<'a> {
@@ -33,7 +68,7 @@ pub fn plan<'a>(session: &Session, live: &'a Live, fork: bool, home: &str) -> Pl
         return here(&session.cwd, &["--resume", &session.id, "--fork-session"]);
     }
     if let Some(running) = live.get(&session.id) {
-        if running.background && running.tty.is_none() {
+        if running.background && running.location.is_none() {
             return here(&running.cwd, &["attach", &running.short_id]);
         }
         return Plan::Focus(running);
@@ -46,29 +81,22 @@ pub fn plan<'a>(session: &Session, live: &'a Live, fork: bool, home: &str) -> Pl
 }
 
 /// Replaces this process with `claude <args>` in `cwd`: it gets the terminal, and its exit code
-/// is ours. Returns only when it could not start.
-pub fn exec_here(cwd: &str, args: &[String]) -> Result<()> {
-    if !Path::new(cwd).is_dir() {
-        bail!("its folder is gone: {cwd}");
-    }
+/// is ours. Returns only when it could not start, with why.
+pub fn exec_here(cwd: &str, args: &[String]) -> anyhow::Error {
     let error = Command::new(claude_bin()).args(args).current_dir(cwd).exec();
-    bail!("could not start claude: {error}")
+    anyhow::Error::new(error).context("could not start claude")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::live::parse_agents;
+    use crate::live::{locate, parse_agents, parse_ps};
+    use std::collections::HashMap;
 
     fn session(id: &str) -> Session {
-        Session {
-            id: id.into(),
-            title: "t".into(),
-            cwd: "/work".into(),
-            branch: String::new(),
-            last_at: None,
-            text: String::new(),
-        }
+        let mut session = crate::test_support::session(id, "t", "", 1);
+        session.cwd = "/work".into();
+        session
     }
 
     const LIVE: &str = r#"[
@@ -110,5 +138,21 @@ mod tests {
         let running = session("aaaaaaaa-0000-4000-8000-000000000000");
         let Plan::Here { args, .. } = plan(&running, &live, true, "/home") else { panic!("a fork runs here") };
         assert_eq!(args, ["--resume", running.id.as_str(), "--fork-session"]);
+    }
+
+    #[test]
+    fn a_background_session_an_attach_already_shows_is_focused_not_attached_again() {
+        let mut live = parse_agents(LIVE).unwrap();
+        locate(&mut live.sessions, &parse_ps("9 ttys009 claude attach bg1"), &HashMap::new(), &HashMap::new());
+        let background = session("bbbbbbbb-0000-4000-8000-000000000000");
+        assert!(matches!(plan(&background, &live, false, "/home"), Plan::Focus(_)));
+    }
+
+    #[test]
+    fn a_session_with_no_folder_runs_in_the_home_folder() {
+        let mut no_folder = session("dddddddd-0000-4000-8000-000000000000");
+        no_folder.cwd.clear();
+        let Plan::Here { cwd, .. } = plan(&no_folder, &Live::default(), false, "/home") else { panic!("ended") };
+        assert_eq!(cwd, "/home");
     }
 }

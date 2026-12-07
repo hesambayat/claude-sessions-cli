@@ -1,31 +1,48 @@
-//! Where Claude Code keeps its files, and running other programs.
+//! The machine this runs on: where Claude Code keeps its files, and running other programs.
 //!
-//! Every program this tool runs goes through `output()`: arguments are always passed as a
-//! list, never through a shell, so this is the one place to look.
+//! Every program this tool runs goes through `output()`: arguments are always passed as a list,
+//! never through a shell, and every run has a deadline, so a program that hangs (an `osascript`
+//! waiting for a permission prompt, a `claude` stuck on the network) cannot hang this tool.
 
+use std::ffi::OsStr;
+use std::io::Read;
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
 
-/// The home folder, from `$HOME`.
+/// How long a program may take. `claude agents` can be slow on a cold start; the rest are quick.
+pub const QUICK: Duration = Duration::from_secs(5);
+pub const SLOW: Duration = Duration::from_secs(20);
+
+/// The home folder, for showing paths as `~/…`. Empty when `$HOME` is not set.
 pub fn home() -> String {
     std::env::var("HOME").unwrap_or_default()
 }
 
-/// Claude Code's folder: `$CLAUDE_CONFIG_DIR` (Claude Code's own setting) or `~/.claude`.
-fn config_dir() -> PathBuf {
-    std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(home()).join(".claude"))
+/// Claude Code's folder: `$CLAUDE_CONFIG_DIR` (Claude Code's own setting), else `~/.claude`.
+/// Without either, there is no telling where it is: an empty `$HOME` would otherwise turn
+/// `~/.claude` into `.claude` in whatever folder this runs in.
+fn config_dir() -> Result<PathBuf> {
+    if let Some(dir) = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|d| !d.is_empty()) {
+        return Ok(PathBuf::from(dir));
+    }
+    match std::env::var_os("HOME").filter(|h| !h.is_empty()) {
+        Some(home) => Ok(PathBuf::from(home).join(".claude")),
+        None => bail!("cannot find Claude Code's folder: neither CLAUDE_CONFIG_DIR nor HOME is set"),
+    }
 }
 
 /// Where Claude Code keeps transcripts.
-pub fn projects_dir() -> PathBuf {
-    config_dir().join("projects")
+pub fn projects_dir() -> Result<PathBuf> {
+    Ok(config_dir()?.join("projects"))
 }
 
 /// Claude Code's user settings.
-pub fn settings_file() -> PathBuf {
-    config_dir().join("settings.json")
+pub fn settings_file() -> Result<PathBuf> {
+    Ok(config_dir()?.join("settings.json"))
 }
 
 /// The `claude` command: `$CLAUDE_SESSIONS_CLAUDE_BIN`, else `claude` on `PATH`.
@@ -33,22 +50,90 @@ pub fn claude_bin() -> String {
     std::env::var("CLAUDE_SESSIONS_CLAUDE_BIN").unwrap_or_else(|_| "claude".into())
 }
 
-/// Runs a program to its end and returns what it printed. Fails when it cannot start or exits
-/// with an error, with its error output as the message.
-pub fn output(program: &str, args: &[&str]) -> Result<String> {
-    let out = Command::new(program)
+/// Runs a program to its end within `deadline` and returns what it printed. Fails when it
+/// cannot start, exits with an error (its error output is the message), or runs too long (it
+/// is then killed).
+pub fn output(program: impl AsRef<OsStr>, args: &[impl AsRef<OsStr>], deadline: Duration) -> Result<String> {
+    let program = program.as_ref();
+    let name = program.to_string_lossy().into_owned();
+    let mut child = Command::new(program)
         .args(args)
-        .stdin(std::process::Stdio::null())
-        .output()
-        .with_context(|| format!("could not run {program}"))?;
-    if !out.status.success() {
-        let said = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        bail!("{program} failed: {}", if said.is_empty() { out.status.to_string() } else { said });
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .with_context(|| format!("could not run {name}"))?;
+    // Read both pipes while waiting: a program that fills a pipe would otherwise wait forever.
+    let read = |pipe: Option<Box<dyn Read + Send>>| {
+        thread::spawn(move || {
+            let mut bytes = Vec::new();
+            if let Some(mut pipe) = pipe {
+                let _ = pipe.read_to_end(&mut bytes);
+            }
+            bytes
+        })
+    };
+    let stdout = read(child.stdout.take().map(|p| Box::new(p) as _));
+    let stderr = read(child.stderr.take().map(|p| Box::new(p) as _));
+    let started = Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if started.elapsed() > deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            bail!("{name} did not finish within {} seconds", deadline.as_secs());
+        }
+        thread::sleep(Duration::from_millis(10));
+    };
+    let stdout = stdout.join().unwrap_or_default();
+    let stderr = stderr.join().unwrap_or_default();
+    if !status.success() {
+        let said = String::from_utf8_lossy(&stderr).trim().to_string();
+        bail!("{name} failed: {}", if said.is_empty() { status.to_string() } else { said });
     }
-    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    Ok(String::from_utf8_lossy(&stdout).into_owned())
+}
+
+/// Whether `error` says the program is not installed.
+pub fn not_installed(error: &anyhow::Error) -> bool {
+    error.root_cause().downcast_ref::<std::io::Error>().is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound)
 }
 
 /// Milliseconds since 1970, as transcripts and file times are compared.
 pub fn now_ms() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+    millis(SystemTime::now())
+}
+
+/// A time as milliseconds since 1970; 0 for one before it.
+pub fn millis(time: SystemTime) -> u64 {
+    time.duration_since(UNIX_EPOCH).map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn output_returns_what_a_program_printed_and_its_error_when_it_fails() {
+        assert_eq!(output("sh", &["-c", "printf hello"], QUICK).unwrap(), "hello");
+        let failed = output("sh", &["-c", "echo nope >&2; exit 3"], QUICK).unwrap_err();
+        assert_eq!(failed.to_string(), "sh failed: nope");
+        assert!(not_installed(&output("no-such-program-here", &[] as &[&str], QUICK).unwrap_err()));
+    }
+
+    #[test]
+    fn a_program_that_hangs_is_killed_at_its_deadline() {
+        let started = Instant::now();
+        let error = output("sleep", &["10"], Duration::from_millis(200)).unwrap_err();
+        assert!(error.to_string().contains("did not finish"), "{error}");
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn a_program_that_prints_more_than_a_pipe_holds_still_finishes() {
+        let printed = output("sh", &["-c", "head -c 1000000 /dev/zero | tr '\\0' x"], QUICK).unwrap();
+        assert_eq!(printed.len(), 1_000_000);
+    }
 }

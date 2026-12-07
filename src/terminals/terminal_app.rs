@@ -2,7 +2,7 @@
 
 use anyhow::Result;
 
-use crate::system::output;
+use crate::system::{QUICK, SLOW, output};
 
 const FOCUS_TAB: &str = r#"
 on run argv
@@ -31,8 +31,8 @@ pub fn focus_tab(tty: &str) -> Result<bool> {
     }
     let valid =
         tty.strip_prefix("/dev/tty").is_some_and(|rest| rest.chars().all(|c| c.is_ascii_alphanumeric() || c == '.'));
-    if !valid || output("pgrep", &["-x", "Terminal"]).is_err() {
+    if !valid || output("pgrep", &["-x", "Terminal"], QUICK).is_err() {
         return Ok(false);
     }
-    Ok(output("osascript", &["-e", FOCUS_TAB, tty])?.trim() == "focused")
+    Ok(output("osascript", &["-e", FOCUS_TAB, tty], SLOW)?.trim() == "focused")
 }

@@ -6,9 +6,10 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
 
 use serde_json::Value;
+
+use crate::system::millis;
 
 /// A session as search sees it.
 #[derive(Debug, Clone, PartialEq)]
@@ -42,11 +43,12 @@ struct Reading {
 }
 
 /// What search keeps of a transcript: title, folder, branch and the conversation's words.
-/// `None` when it holds no words. `id` and `last_at` are left for the caller.
-pub fn read_transcript(text: &str) -> Option<Session> {
+/// `None` when it holds no words.
+pub fn read_transcript(id: &str, text: &str, last_at: Option<u64>) -> Option<Session> {
     let mut r = Reading::default();
     for line in text.lines() {
-        // Cheap pre-filter: most lines are tool output or bookkeeping.
+        // Cheap pre-filter: most lines are tool output or bookkeeping. Claude Code writes
+        // compact JSON, so the tags are found as they are written here.
         if !["\"type\":\"user\"", "\"type\":\"assistant\"", "-title\"", "\"type\":\"agent-name\""]
             .iter()
             .any(|tag| line.contains(tag))
@@ -54,19 +56,19 @@ pub fn read_transcript(text: &str) -> Option<Session> {
             continue;
         }
         let Ok(entry) = serde_json::from_str::<Value>(line) else { continue }; // a line being written now
-        let string = |key: &str| entry.get(key).and_then(Value::as_str).unwrap_or("").to_string();
+        let string = |key: &str| entry.get(key).and_then(Value::as_str);
         match entry.get("type").and_then(Value::as_str) {
-            Some("custom-title") => keep(&mut r.custom_title, string("customTitle")),
-            Some("agent-name") => keep(&mut r.agent_name, string("agentName")),
-            Some("ai-title") => keep(&mut r.ai_title, string("aiTitle")),
+            Some("custom-title") => set_if_nonempty(&mut r.custom_title, string("customTitle")),
+            Some("agent-name") => set_if_nonempty(&mut r.agent_name, string("agentName")),
+            Some("ai-title") => set_if_nonempty(&mut r.ai_title, string("aiTitle")),
             Some(kind @ ("user" | "assistant")) => {
                 // Subagents, injected context and compaction summaries are not the conversation.
                 let flagged = |key: &str| entry.get(key).and_then(Value::as_bool).unwrap_or(false);
                 if flagged("isSidechain") || flagged("isMeta") || flagged("isCompactSummary") {
                     continue;
                 }
-                keep(&mut r.cwd, string("cwd"));
-                keep(&mut r.branch, string("gitBranch"));
+                set_if_nonempty(&mut r.cwd, string("cwd"));
+                set_if_nonempty(&mut r.branch, string("gitBranch"));
                 let said = message_text(entry.pointer("/message/content"));
                 if said.is_empty() {
                     continue;
@@ -85,15 +87,18 @@ pub fn read_transcript(text: &str) -> Option<Session> {
     let named = [&r.custom_title, &r.agent_name, &r.ai_title].into_iter().find(|t| !t.is_empty());
     let title = match named {
         Some(name) => one_line(name),
-        None => r.first_prompt.chars().take(80).collect(),
+        None => r.first_prompt.chars().take(TITLE_CHARS).collect(),
     };
-    Some(Session { id: String::new(), title, cwd: r.cwd, branch: r.branch, last_at: None, text: r.words.join("\n\n") })
+    Some(Session { id: id.to_string(), title, cwd: r.cwd, branch: r.branch, last_at, text: r.words.join("\n\n") })
 }
 
+/// How much of the first prompt titles a session that has no title of its own.
+const TITLE_CHARS: usize = 80;
+
 /// Replaces `field` only with a value that says something: a later empty value keeps the last one.
-fn keep(field: &mut String, value: String) {
-    if !value.is_empty() {
-        *field = value;
+fn set_if_nonempty(field: &mut String, value: Option<&str>) {
+    if let Some(value) = value.filter(|v| !v.is_empty()) {
+        value.clone_into(field);
     }
 }
 
@@ -175,31 +180,46 @@ pub fn project_listings(projects: &Path) -> Vec<(PathBuf, Vec<String>)> {
 }
 
 /// Every session that left a transcript, ended or not. Claude Code deletes transcripts after
-/// `cleanupPeriodDays` (30 by default), so older sessions are gone.
+/// `cleanupPeriodDays` (30 by default), so older sessions are gone. Project folders are read in
+/// parallel: reading is most of the start-up time.
 pub fn past_sessions(projects: &Path) -> Vec<Session> {
-    let mut sessions = Vec::new();
-    for (dir, names) in project_listings(projects) {
-        for name in names {
+    let listings = project_listings(projects);
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).min(16);
+    let per_thread = listings.len().div_ceil(threads).max(1);
+    std::thread::scope(|scope| {
+        let workers: Vec<_> = listings
+            .chunks(per_thread)
+            .map(|chunk| {
+                scope.spawn(move || chunk.iter().flat_map(|(dir, names)| read_project(dir, names)).collect::<Vec<_>>())
+            })
+            .collect();
+        workers.into_iter().flat_map(|w| w.join().unwrap_or_default()).collect()
+    })
+}
+
+/// The sessions of one project folder.
+fn read_project(dir: &Path, names: &[String]) -> Vec<Session> {
+    names
+        .iter()
+        .filter_map(|name| {
             // Top-level transcripts only: subagents keep theirs in a folder of the session's own.
-            let Some(id) = name.strip_suffix(".jsonl").filter(|id| is_session_id(id)) else { continue };
-            let path = dir.join(&name);
-            let Ok(text) = fs::read_to_string(&path) else { continue }; // unreadable or gone meanwhile
-            let Some(mut session) = read_transcript(&text) else { continue };
-            session.id = id.to_string();
-            session.last_at = fs::metadata(&path)
-                .and_then(|m| m.modified())
-                .ok()
-                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                .map(|d| d.as_millis() as u64);
-            sessions.push(session);
-        }
-    }
-    sessions
+            let id = name.strip_suffix(".jsonl").filter(|id| is_session_id(id))?;
+            let path = dir.join(name);
+            let bytes = fs::read(&path).ok()?; // unreadable, or gone meanwhile
+            // Lossy: a transcript being written can end in half a character.
+            let text = String::from_utf8_lossy(&bytes);
+            let last_at = fs::metadata(&path).and_then(|m| m.modified()).ok().map(millis);
+            read_transcript(id, &text, last_at)
+        })
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::Scratch;
+
+    const ID: &str = "aa9d7fc7-4621-4ac4-93dd-bf8227cf0fc3";
 
     fn line(value: serde_json::Value) -> String {
         value.to_string()
@@ -215,7 +235,8 @@ mod tests {
             "{\"type\":\"user\",\"message\":".to_string(), // being written
         ]
         .join("\n");
-        let read = read_transcript(&text).unwrap();
+        let read = read_transcript("id", &text, Some(7)).unwrap();
+        assert_eq!((read.id.as_str(), read.last_at), ("id", Some(7)));
         assert_eq!(read.title, "Fix the refund rounding");
         assert_eq!(read.cwd, "/work/app");
         assert_eq!(read.branch, "main");
@@ -230,13 +251,49 @@ mod tests {
             line(serde_json::json!({"type":"custom-title","customTitle":"My  name"})),
         ]
         .join("\n");
-        assert_eq!(read_transcript(&text).unwrap().title, "My name");
-        assert_eq!(read_transcript(""), None);
+        assert_eq!(read_transcript("id", &text, None).unwrap().title, "My name");
+        assert_eq!(read_transcript("id", "", None), None);
+    }
+
+    #[test]
+    fn compaction_summaries_are_skipped_and_a_long_first_prompt_is_cut() {
+        let long = "word ".repeat(40);
+        let text = [
+            line(serde_json::json!({"type":"user","isCompactSummary":true,"message":{"content":"summary"}})),
+            line(serde_json::json!({"type":"user","message":{"content":long}})),
+        ]
+        .join("\n");
+        let read = read_transcript("id", &text, None).unwrap();
+        assert_eq!(read.title.chars().count(), TITLE_CHARS);
+        assert!(!read.text.contains("summary"));
+    }
+
+    #[test]
+    fn a_reminder_with_no_end_hides_the_rest_of_its_message() {
+        assert_eq!(clean("keep this <system-reminder>being written"), "keep this");
+    }
+
+    #[test]
+    fn past_sessions_reads_transcripts_only_even_one_cut_mid_character() {
+        let scratch = Scratch::new();
+        let project = scratch.path().join("-work-app");
+        fs::create_dir_all(project.join(format!("{ID}/subagents"))).unwrap();
+        let said = line(serde_json::json!({"type":"user","message":{"content":"refund"}}));
+        let mut cut = format!("{said}\n").into_bytes();
+        cut.push(0xc3); // the first byte of a two-byte character, as a write in progress leaves it
+        fs::write(project.join(format!("{ID}.jsonl")), cut).unwrap();
+        fs::write(project.join(format!("{ID}/subagents/agent-1.jsonl")), &said).unwrap();
+        fs::write(project.join("notes.jsonl"), &said).unwrap();
+        let sessions = past_sessions(scratch.path());
+        let ids: Vec<&str> = sessions.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(ids, [ID]);
+        assert!(sessions[0].last_at.is_some());
+        assert!(past_sessions(&scratch.path().join("missing")).is_empty());
     }
 
     #[test]
     fn session_ids_are_uuids() {
-        assert!(is_session_id("aa9d7fc7-4621-4ac4-93dd-bf8227cf0fc3"));
+        assert!(is_session_id(ID));
         assert!(!is_session_id("aa9d7fc7"));
         assert!(!is_session_id("../../etc/passwd"));
     }

@@ -6,6 +6,7 @@ mod view;
 
 use std::collections::HashMap;
 use std::io::{Write, stdout};
+use std::time::Duration;
 
 use anyhow::Result;
 use crossterm::event::{self, Event};
@@ -13,29 +14,34 @@ use crossterm::style::{Attribute, Color, ContentStyle, PrintStyledContent, Style
 use crossterm::terminal::{self, Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen};
 use crossterm::{cursor, queue};
 
-use crate::live::{self, Live};
-use crate::open::{self, Plan};
+use crate::live::{self, Attention};
+use crate::open::{self, Opened};
 use crate::retention;
-use crate::search::search;
+use crate::search::{Indexed, Results, fold_case, index_all, search};
 use crate::system::{home, now_ms, projects_dir, settings_file};
-use crate::terminals;
-use crate::transcripts::{Session, past_sessions};
+use crate::transcripts::past_sessions;
 use keys::Action;
-use view::{Line, Screen, Tone};
+use view::{Line, Row, Screen, Tone};
 
 /// Results kept for the list: enough to scroll through, few enough to draw at once.
 const LIMIT: usize = 200;
 
 /// The terminal in raw mode on the alternate screen, put back as it was when dropped, also on
-/// an error or a panic.
+/// an error or a panic (then before the panic is printed, so it can be read).
 struct Raw;
 
 impl Raw {
     fn enter() -> Result<Raw> {
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            Raw::restore();
+            previous(info);
+        }));
         terminal::enable_raw_mode()?;
+        let raw = Raw; // from here on, a failure puts the terminal back
         queue!(stdout(), EnterAlternateScreen, cursor::Hide)?;
         stdout().flush()?;
-        Ok(Raw)
+        Ok(raw)
     }
 
     fn restore() {
@@ -60,126 +66,139 @@ enum Outcome {
 }
 
 struct Picker {
-    sessions: Vec<Session>,
+    index: Vec<Indexed>,
     query: String,
+    /// The query `results` are for, as searched (trimmed, lower case); None before a search.
+    searched: Option<String>,
+    results: Results,
     selected: usize,
-    /// A running session's state, by session id, as of the last reading.
-    live: HashMap<String, &'static str>,
+    /// A running session's state, by session id, as read when the picker started.
+    live: HashMap<String, Attention>,
     message: String,
     home: String,
     kept_days: u64,
+    /// NO_COLOR (https://no-color.org) turns colours off; bold, dim and the cursor stay.
+    colour: bool,
 }
 
 /// Runs the picker. Returns a line to say once it has left the screen, if any. Opening a
 /// session here replaces this process with claude, so that does not return.
 pub fn run(query: String) -> Result<Option<String>> {
+    let projects = projects_dir()?;
+    let settings = settings_file()?;
     let _raw = Raw::enter()?;
     let mut p = Picker {
-        sessions: Vec::new(),
+        index: Vec::new(),
         query,
+        searched: None,
+        results: Results::default(),
         selected: 0,
         live: HashMap::new(),
         message: "Reading your sessions…".into(),
         home: home(),
         kept_days: retention::DEFAULT_DAYS,
+        colour: std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty()),
     };
     p.draw()?;
-    p.sessions = past_sessions(&projects_dir());
-    p.kept_days = retention::days(&settings_file()).ok().flatten().unwrap_or(retention::DEFAULT_DAYS);
-    if let Ok(live) = live::read() {
-        p.mark_live(&live);
-    }
+    // What runs is read while the transcripts load: both take a moment.
+    let (index, live) = std::thread::scope(|scope| {
+        let live = scope.spawn(live::read);
+        let index = index_all(past_sessions(&projects));
+        (index, live.join().ok().and_then(Result::ok))
+    });
+    p.index = index;
+    p.live = live.map(|live| live.attention()).unwrap_or_default();
+    p.kept_days = retention::days(&settings).ok().flatten().unwrap_or(retention::DEFAULT_DAYS);
     p.message.clear();
+    p.refresh();
     loop {
         p.draw()?;
-        let action = match event::read()? {
-            Event::Key(key) => keys::action(key),
-            _ => None, // a resize redraws
-        };
-        let outcome = match action {
-            Some(Action::Quit) => Outcome::Leave(None),
-            Some(Action::Open) => p.open(false)?,
-            Some(Action::Fork) => p.open(true)?,
-            Some(other) => p.apply(other),
-            None => Outcome::Stay,
-        };
-        if let Outcome::Leave(said) = outcome {
-            return Ok(said);
+        // Every key already typed is handled before the next draw: a paste searches once.
+        let mut next = Some(event::read()?);
+        while let Some(event) = next {
+            if let Outcome::Leave(said) = p.handle(event)? {
+                return Ok(said);
+            }
+            next = if event::poll(Duration::ZERO)? { Some(event::read()?) } else { None };
         }
+        p.refresh();
     }
 }
 
 impl Picker {
-    fn mark_live(&mut self, live: &Live) {
-        self.live = live.sessions.iter().map(|s| (s.session_id.clone(), s.attention)).collect();
-    }
-
-    fn apply(&mut self, action: Action) -> Outcome {
-        let count = search(&self.sessions, &self.query, LIMIT).1.len();
+    fn handle(&mut self, event: Event) -> Result<Outcome> {
+        let Event::Key(key) = event else { return Ok(Outcome::Stay) }; // a resize redraws
+        let Some(action) = keys::action(key) else { return Ok(Outcome::Stay) };
+        self.message.clear();
         match action {
-            Action::Move(step) if count > 0 => {
-                self.selected = (self.selected as isize + step).rem_euclid(count as isize) as usize;
+            Action::Quit => return Ok(Outcome::Leave(None)),
+            Action::Open => return self.open(false),
+            Action::Fork => return self.open(true),
+            Action::Move(step) => {
+                let count = self.results.hits.len();
+                if count > 0 {
+                    self.selected = (self.selected as isize + step).rem_euclid(count as isize) as usize;
+                }
             }
-            Action::Move(_) => {}
             Action::Type(c) => self.query.push(c),
             Action::Erase => {
                 self.query.pop();
             }
             Action::Clear => self.query.clear(),
-            Action::Quit | Action::Open | Action::Fork => {}
         }
-        if !matches!(action, Action::Move(_)) {
-            self.selected = 0; // a new query: back to its best match
+        Ok(Outcome::Stay)
+    }
+
+    /// Searches again if the query changed since the last search, back at its best match. A
+    /// query that contains the last one looks only through the last one's matches.
+    fn refresh(&mut self) {
+        let needle = fold_case(self.query.trim());
+        if self.searched.as_ref() == Some(&needle) {
+            return;
         }
-        self.message.clear();
-        Outcome::Stay
+        let narrower = self.searched.as_ref().is_some_and(|last| !last.is_empty() && needle.contains(last.as_str()));
+        let within = narrower.then_some(self.results.matching.as_slice());
+        self.results = search(&self.index, within, &self.query, LIMIT);
+        self.searched = Some(needle);
+        self.selected = 0;
     }
 
     /// Opens the selected session (see the invariant in `open`). One that cannot be opened is
     /// said on screen, and picking goes on.
     fn open(&mut self, fork: bool) -> Result<Outcome> {
-        let (_, results) = search(&self.sessions, &self.query, LIMIT);
-        let Some(found) = results.get(self.selected) else { return Ok(Outcome::Stay) };
-        let session = found.session.clone();
+        self.refresh();
+        let Some(hit) = self.results.hits.get(self.selected) else { return Ok(Outcome::Stay) };
+        let session = self.index[hit.index].session.clone();
         self.message = if fork { "Forking…" } else { "Opening…" }.into();
         self.draw()?;
-        // Read again now: the picker may have been open a while.
-        let live = match live::read() {
-            Ok(live) => live,
-            Err(error) => {
-                return Ok(self.say(format!("Cannot tell whether it is running, so it was not opened: {error:#}")));
-            }
-        };
-        self.mark_live(&live);
-        match open::plan(&session, &live, fork, &self.home) {
-            Plan::Focus(running) => Ok(match terminals::focus(running) {
-                Ok(said) => Outcome::Leave(Some(said)),
-                Err(error) => self.say(format!("It is running, but could not be brought forward: {error:#}")),
-            }),
-            Plan::Here { cwd, args } => {
+        match open::open(&session, fork, &self.home) {
+            Ok(Opened::Focused(said)) => Ok(Outcome::Leave(Some(said))),
+            Ok(Opened::Run { cwd, args }) => {
                 Raw::restore(); // claude gets the terminal as the shell left it
-                open::exec_here(&cwd, &args)?;
-                unreachable!("exec_here returns only with an error")
+                Err(open::exec_here(&cwd, &args))
+            }
+            Err(error) => {
+                self.message = format!("{error:#}");
+                Ok(Outcome::Stay)
             }
         }
     }
 
-    fn say(&mut self, message: String) -> Outcome {
-        self.message = message;
-        Outcome::Stay
-    }
-
     fn draw(&self) -> Result<()> {
-        let (width, height) = terminal::size().map(|(w, h)| (w as usize, h as usize)).unwrap_or((80, 24));
-        let (total, results) = search(&self.sessions, &self.query, LIMIT);
-        let live = |id: &str| self.live.get(id).copied();
+        let (width, height) = terminal::size().map_or((80, 24), |(w, h)| (usize::from(w), usize::from(h)));
+        let rows: Vec<Row> = self
+            .results
+            .hits
+            .iter()
+            .map(|hit| Row { session: &self.index[hit.index].session, snippet: hit.snippet.as_ref() })
+            .collect();
         let lines = view::lines(&Screen {
             query: &self.query,
-            results: &results,
-            total,
-            indexed: self.sessions.len(),
+            rows: &rows,
+            total: self.results.matching.len(),
+            indexed: self.index.len(),
             selected: self.selected,
-            live: &live,
+            live: &self.live,
             message: &self.message,
             home: &self.home,
             now: now_ms(),
@@ -189,18 +208,16 @@ impl Picker {
         });
         let mut out = stdout();
         queue!(out, cursor::MoveTo(0, 0), Clear(ClearType::All))?;
-        for (row, line) in lines.iter().enumerate() {
-            queue!(out, cursor::MoveTo(0, row as u16))?;
-            draw_line(&mut out, line)?;
+        for (row, line) in (0u16..).zip(&lines) {
+            queue!(out, cursor::MoveTo(0, row))?;
+            draw_line(&mut out, line, self.colour)?;
         }
         out.flush()?;
         Ok(())
     }
 }
 
-fn draw_line(out: &mut impl Write, line: &Line) -> Result<()> {
-    // NO_COLOR (https://no-color.org) turns colours off; bold, dim and the cursor stay.
-    let colour = std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty());
+fn draw_line(out: &mut impl Write, line: &Line, colour: bool) -> Result<()> {
     for (text, tone) in line {
         let mut style = ContentStyle::new();
         match tone {

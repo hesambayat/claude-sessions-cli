@@ -5,18 +5,20 @@ use std::collections::HashMap;
 
 use anyhow::Result;
 
-use crate::system::output;
+use crate::system::{QUICK, output};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Pane {
+    /// The pane's id (`%3`).
     pub id: String,
+    /// `session:window.pane`.
     pub label: String,
 }
 
 fn tmux(args: &[&str]) -> Result<String> {
     let mut all = vec!["-u"];
     all.extend_from_slice(args);
-    output("tmux", &all)
+    output("tmux", &all, QUICK)
 }
 
 /// Every pane by its tty. None when tmux is not installed or has no server: the normal case.
@@ -36,8 +38,8 @@ pub fn switch(client: &str, pane: &str) -> Result<()> {
 }
 
 /// One pane per line: `<pane_id>\t<pane_tty>\t<label>`.
-pub fn parse_panes(output: &str) -> HashMap<String, Pane> {
-    output
+pub fn parse_panes(listing: &str) -> HashMap<String, Pane> {
+    listing
         .lines()
         .filter_map(|line| {
             let mut parts = line.split('\t');
@@ -49,8 +51,8 @@ pub fn parse_panes(output: &str) -> HashMap<String, Pane> {
 }
 
 /// One client per line: `<client_activity>\t<client_tty>`. The most recently active one.
-pub fn pick_client(output: &str) -> Option<String> {
-    output
+pub fn pick_client(listing: &str) -> Option<String> {
+    listing
         .lines()
         .filter_map(|line| {
             let (activity, tty) = line.split_once('\t')?;

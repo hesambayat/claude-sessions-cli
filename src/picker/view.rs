@@ -1,7 +1,11 @@
 //! The picker's screen as styled lines. Pure: no terminal, so it is unit-tested.
 
-use crate::search::Found;
+use std::collections::HashMap;
+
+use crate::live::Attention;
+use crate::search::Snippet;
 use crate::text::{ago, fit, fit_end, short_path, width};
+use crate::transcripts::Session;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Tone {
@@ -18,15 +22,22 @@ pub enum Tone {
 
 pub type Line = Vec<(String, Tone)>;
 
+/// One result: a session, and the match in its conversation when there is one.
+pub struct Row<'a> {
+    pub session: &'a Session,
+    pub snippet: Option<&'a Snippet>,
+}
+
 /// What the picker shows.
 pub struct Screen<'a> {
     pub query: &'a str,
-    pub results: &'a [Found<'a>],
+    pub rows: &'a [Row<'a>],
+    /// How many sessions matched (more than `rows` can hold).
     pub total: usize,
     pub indexed: usize,
     pub selected: usize,
-    /// A running session's state ("idle", "running", "needs you"), by session id.
-    pub live: &'a dyn Fn(&str) -> Option<&'static str>,
+    /// A running session's state, by session id.
+    pub live: &'a HashMap<String, Attention>,
     /// A line said in place of the key help: a failure, or "Opening…".
     pub message: &'a str,
     pub home: &'a str,
@@ -41,7 +52,7 @@ const HEADER_ROWS: usize = 2;
 const ROWS_PER_RESULT: usize = 2;
 
 /// How many results fit under the header.
-pub fn page_size(height: usize) -> usize {
+fn page_size(height: usize) -> usize {
     (height.saturating_sub(HEADER_ROWS) / ROWS_PER_RESULT).max(1)
 }
 
@@ -72,14 +83,16 @@ pub fn lines(s: &Screen) -> Vec<Line> {
     out.push(vec![(fit(&help, w), Tone::Dim)]);
 
     let start = first_shown(s.selected, s.height);
-    for (index, found) in s.results.iter().enumerate().skip(start).take(page_size(s.height)) {
-        let session = found.session;
-        let state = (s.live)(&session.id);
+    for (index, row) in s.rows.iter().enumerate().skip(start).take(page_size(s.height)) {
+        let session = row.session;
+        let state = s.live.get(&session.id);
         let right = match state {
             Some(state) => format!("● {state} · {}", ago(session.last_at, s.now)),
             None => ago(session.last_at, s.now),
         };
-        let name = if session.title.is_empty() { &session.id[..8] } else { &session.title };
+        // The right side gives way first on a narrow terminal: the title says which session.
+        let right = fit(&right, w / 2);
+        let name = if session.title.is_empty() { session.id.get(..8).unwrap_or(&session.id) } else { &session.title };
         let title = fit(name, w.saturating_sub(3 + width(&right)));
         let gap = " ".repeat(w.saturating_sub(2 + width(&title) + width(&right)).max(1));
         let chosen = index == s.selected;
@@ -90,10 +103,10 @@ pub fn lines(s: &Screen) -> Vec<Line> {
             (right, if state.is_some() { Tone::Live } else { Tone::Dim }),
         ]);
         let mut detail = vec![("  ".to_string(), Tone::Plain)];
-        detail.extend(detail_line(found, w.saturating_sub(2), s.home));
+        detail.extend(detail_line(row, w.saturating_sub(2), s.home));
         out.push(detail);
     }
-    if s.results.is_empty() {
+    if s.rows.is_empty() {
         let none = if s.query.trim().is_empty() { "  No sessions yet." } else { "  No session matches." };
         out.push(vec![(none.into(), Tone::Dim)]);
         // Where an old session went: Claude Code deleted it. Few people know it does.
@@ -106,13 +119,13 @@ pub fn lines(s: &Screen) -> Vec<Line> {
 
 /// Folder and branch, then the match in its context. The folder takes at most half the line:
 /// the match is what was searched for.
-fn detail_line(found: &Found, w: usize, home: &str) -> Line {
-    let session = found.session;
+fn detail_line(row: &Row, w: usize, home: &str) -> Line {
+    let session = row.session;
     let mut place = short_path(&session.cwd, home);
     if !session.branch.is_empty() {
         place = format!("{place} · {}", session.branch);
     }
-    let Some(snippet) = &found.snippet else { return vec![(fit(&place, w), Tone::Dim)] };
+    let Some(snippet) = row.snippet else { return vec![(fit(&place, w), Tone::Dim)] };
     let head = format!("{} · ", fit(&place, (w / 2).saturating_sub(3)));
     let room = w.saturating_sub(width(&head));
     let matched = fit(&snippet.matched, room);
@@ -125,24 +138,39 @@ fn detail_line(found: &Found, w: usize, home: &str) -> Line {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::search::Snippet;
-    use crate::transcripts::Session;
 
     const NOW: u64 = 100 * 3_600_000;
 
     fn session(n: u64) -> Session {
-        Session {
-            id: format!("{n}0000000-0000-4000-8000-000000000000"),
-            title: format!("session {n}"),
-            cwd: "/Users/me/Projects/app".into(),
-            branch: "main".into(),
-            last_at: Some(NOW - n * 3_600_000),
-            text: String::new(),
+        let mut session = crate::test_support::session(
+            &format!("{n}0000000-0000-4000-8000-000000000000"),
+            &format!("session {n}"),
+            "",
+            NOW - n * 3_600_000,
+        );
+        session.cwd = "/Users/me/Projects/app".into();
+        session
+    }
+
+    fn screen<'a>(rows: &'a [Row<'a>], live: &'a HashMap<String, Attention>, width: usize) -> Screen<'a> {
+        Screen {
+            query: "refund",
+            rows,
+            total: rows.len(),
+            indexed: 9,
+            selected: 0,
+            live,
+            message: "",
+            home: "/Users/me",
+            now: NOW,
+            kept_days: 30,
+            width,
+            height: 20,
         }
     }
 
-    fn plain(line: &Line) -> String {
-        line.iter().map(|(text, _)| text.as_str()).collect()
+    fn shown(screen: &Screen) -> Vec<String> {
+        lines(screen).iter().map(|line| line.iter().map(|(text, _)| text.as_str()).collect()).collect()
     }
 
     #[test]
@@ -150,56 +178,46 @@ mod tests {
         let sessions = [session(1), session(2)];
         let snippet =
             Snippet { before: "we fixed the ".into(), matched: "refund".into(), after: " rounding bug".into() };
-        let results =
-            [Found { session: &sessions[0], snippet: Some(snippet) }, Found { session: &sessions[1], snippet: None }];
-        let first = sessions[0].id.clone();
-        let live = move |id: &str| (id == first).then_some("idle");
-        let screen = Screen {
-            query: "refund",
-            results: &results,
-            total: 2,
-            indexed: 9,
-            selected: 1,
-            live: &live,
-            message: "",
-            home: "/Users/me",
-            now: NOW,
-            kept_days: 30,
-            width: 60,
-            height: 20,
-        };
-        let lines: Vec<String> = lines(&screen).iter().map(plain).collect();
+        let rows =
+            [Row { session: &sessions[0], snippet: Some(&snippet) }, Row { session: &sessions[1], snippet: None }];
+        let live = HashMap::from([(sessions[0].id.clone(), Attention::Idle)]);
+        let mut screen = screen(&rows, &live, 60);
+        screen.selected = 1;
+        let lines = shown(&screen);
         assert_eq!(lines.len(), 6);
         assert!(lines[0].starts_with("› refund"));
         assert!(lines[1].starts_with("2 of 9 match"));
         assert!(lines[2].starts_with("  session 1") && lines[2].ends_with("● idle · 1h ago"), "{}", lines[2]);
         assert!(lines[3].contains("~/Projects/app · main · ") && lines[3].contains("refund rounding"), "{}", lines[3]);
         assert!(lines[4].starts_with("▸ session 2"));
-        for line in &lines {
-            assert!(width(line) <= 60, "too wide: {line}");
-        }
+        assert!(lines.iter().all(|line| width(line) <= 60));
     }
 
     #[test]
-    fn says_when_nothing_matches_and_scrolls_a_page_at_a_time() {
-        let none = |_: &str| None;
-        let screen = Screen {
-            query: "zzz",
-            results: &[],
-            total: 0,
-            indexed: 3,
-            selected: 0,
-            live: &none,
-            message: "",
-            home: "",
-            now: NOW,
-            kept_days: 30,
-            width: 80,
-            height: 10,
-        };
-        let shown: Vec<String> = lines(&screen).iter().map(plain).collect();
-        assert_eq!(shown[2], "  No session matches.");
-        assert_eq!(shown[3], "  Claude Code deletes sessions after 30 days unused · claude-sessions keep");
+    fn wide_characters_and_a_narrow_terminal_still_fit_on_one_line() {
+        let mut wide = session(1);
+        wide.title = "日本語のセッションの題名がとても長い".into();
+        let rows = [Row { session: &wide, snippet: None }];
+        let live = HashMap::from([(wide.id.clone(), Attention::NeedsYou)]);
+        for width in [20, 30, 80] {
+            let lines = shown(&screen(&rows, &live, width));
+            assert!(lines.iter().all(|line| crate::text::width(line) <= width), "width {width}: {lines:?}");
+        }
+        assert_eq!(shown(&screen(&rows, &live, 30))[2], "▸ 日本語のセ…  ● needs you · …");
+    }
+
+    #[test]
+    fn says_when_nothing_matches_and_where_old_sessions_went() {
+        let live = HashMap::new();
+        let mut screen = screen(&[], &live, 80);
+        screen.query = "zzz";
+        let lines = shown(&screen);
+        assert_eq!(lines[2], "  No session matches.");
+        assert_eq!(lines[3], "  Claude Code deletes sessions after 30 days unused · claude-sessions keep");
+    }
+
+    #[test]
+    fn scrolls_a_page_at_a_time() {
         assert_eq!(first_shown(4, 12), 0); // 5 results fit in 12 rows
         assert_eq!(first_shown(5, 12), 5);
     }
