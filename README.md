@@ -95,8 +95,9 @@ cargo fmt
 Unit tests sit beside the code they test (`#[cfg(test)] mod tests`), against its pure parts:
 parsers, search, the screen, what opening does. `src/test_support.rs` holds what they share.
 `tests/cli.rs` runs the built binary end to end against a made-up Claude Code folder and a
-stand-in `claude`. No test reads your own sessions. `CLAUDE_SESSIONS_CLAUDE_BIN` and
-`CLAUDE_SESSIONS_CMUX_BIN` point it at other `claude` and `cmux` programs.
+stand-in `claude`. No test reads your own sessions or touches your Trash.
+`CLAUDE_SESSIONS_CLAUDE_BIN`, `CLAUDE_SESSIONS_CMUX_BIN` and `CLAUDE_SESSIONS_TRASH_BIN` point
+it at other `claude`, `cmux` and Trash programs.
 
 The GIF above: `cargo build --release && vhs demo/demo.tape` (needs
 [vhs](https://github.com/charmbracelet/vhs)). It records made-up sessions from `demo/env.sh`,

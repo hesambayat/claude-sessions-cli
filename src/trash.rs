@@ -25,9 +25,13 @@ const TRASH_COMMANDS: &[&[&str]] = &[&["/usr/bin/trash"]]; // macOS 15 and newer
 #[cfg(not(target_os = "macos"))]
 const TRASH_COMMANDS: &[&[&str]] = &[&["gio", "trash"], &["trash-put"]];
 
-/// Moves `paths` to the Trash with the first command that is installed.
+/// Moves `paths` to the Trash with the first command that is installed, or with
+/// `$CLAUDE_SESSIONS_TRASH_BIN` when it is set (it takes the paths and nothing else).
 fn move_to_trash(paths: &[PathBuf]) -> Result<()> {
-    for command in TRASH_COMMANDS {
+    let chosen = std::env::var("CLAUDE_SESSIONS_TRASH_BIN").ok().map(|bin| vec![bin]);
+    let defaults = TRASH_COMMANDS.iter().map(|c| c.iter().map(|w| (*w).to_string()).collect());
+    let commands: Vec<Vec<String>> = chosen.map_or_else(|| defaults.collect(), |c| vec![c]);
+    for command in &commands {
         let (program, first) = command.split_first().expect("a command has a program");
         let args: Vec<OsString> = first.iter().map(OsString::from).chain(paths.iter().map(OsString::from)).collect();
         match output(program, &args, SLOW) {
@@ -37,7 +41,10 @@ fn move_to_trash(paths: &[PathBuf]) -> Result<()> {
             Err(error) => return Err(error),
         }
     }
-    let names: Vec<String> = TRASH_COMMANDS.iter().map(|c| c.join(" ")).collect();
+    if cfg!(target_os = "macos") {
+        bail!("no Trash command found: moving to the Trash needs macOS 15 or newer (/usr/bin/trash)");
+    }
+    let names: Vec<String> = commands.iter().map(|c| c.join(" ")).collect();
     bail!("no Trash command found: install one of {}", names.join(", "))
 }
 

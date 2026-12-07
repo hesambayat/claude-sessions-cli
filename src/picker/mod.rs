@@ -9,7 +9,7 @@ use std::io::{Write, stdout};
 use std::time::Duration;
 
 use anyhow::Result;
-use crossterm::event::{self, Event};
+use crossterm::event::{self, DisableBracketedPaste, EnableBracketedPaste, Event};
 use crossterm::style::{Attribute, Color, ContentStyle, PrintStyledContent, StyledContent};
 use crossterm::terminal::{self, Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen};
 use crossterm::{cursor, queue};
@@ -19,6 +19,7 @@ use crate::open::{self, Opened};
 use crate::retention;
 use crate::search::{Indexed, Results, fold_case, index_all, search};
 use crate::system::{home, now_ms, projects_dir, settings_file};
+use crate::text::{collapse_whitespace, printable};
 use crate::transcripts::past_sessions;
 use keys::Action;
 use view::{Line, Row, Screen, Tone};
@@ -39,13 +40,14 @@ impl Raw {
         }));
         terminal::enable_raw_mode()?;
         let raw = Raw; // from here on, a failure puts the terminal back
-        queue!(stdout(), EnterAlternateScreen, cursor::Hide)?;
+        // Bracketed paste: a pasted newline is text, not Enter, so a paste never opens a session.
+        queue!(stdout(), EnterAlternateScreen, EnableBracketedPaste, cursor::Hide)?;
         stdout().flush()?;
         Ok(raw)
     }
 
     fn restore() {
-        let _ = queue!(stdout(), cursor::Show, LeaveAlternateScreen);
+        let _ = queue!(stdout(), DisableBracketedPaste, cursor::Show, LeaveAlternateScreen);
         let _ = stdout().flush();
         let _ = terminal::disable_raw_mode();
     }
@@ -127,8 +129,12 @@ pub fn run(query: String) -> Result<Option<String>> {
 
 impl Picker {
     fn handle(&mut self, event: Event) -> Result<Outcome> {
-        let Event::Key(key) = event else { return Ok(Outcome::Stay) }; // a resize redraws
-        let Some(action) = keys::action(key) else { return Ok(Outcome::Stay) };
+        let action = match event {
+            Event::Key(key) => keys::action(key),
+            Event::Paste(text) => Some(Action::Paste(text)),
+            _ => None, // a resize redraws
+        };
+        let Some(action) = action else { return Ok(Outcome::Stay) };
         self.message.clear();
         match action {
             Action::Quit => return Ok(Outcome::Leave(None)),
@@ -141,6 +147,8 @@ impl Picker {
                 }
             }
             Action::Type(c) => self.query.push(c),
+            // One line, as typed: whitespace and line breaks become single spaces.
+            Action::Paste(text) => self.query.push_str(&collapse_whitespace(&printable(&text))),
             Action::Erase => {
                 self.query.pop();
             }

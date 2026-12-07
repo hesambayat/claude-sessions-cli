@@ -3,6 +3,7 @@
 //! Each session is lower-cased once, when it is indexed, not on every search: a search then
 //! only scans text it already has.
 
+use crate::system::in_parallel;
 use crate::text::collapse_whitespace;
 use crate::transcripts::Session;
 
@@ -33,21 +34,7 @@ impl Indexed {
 
 /// Indexes every session, in parallel: lower-casing is most of the work. Keeps their order.
 pub fn index_all(sessions: Vec<Session>) -> Vec<Indexed> {
-    let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).min(16);
-    let per_thread = sessions.len().div_ceil(threads).max(1);
-    let mut chunks: Vec<Vec<Session>> = Vec::new();
-    let mut rest = sessions;
-    while !rest.is_empty() {
-        let tail = rest.split_off(per_thread.min(rest.len()));
-        chunks.push(std::mem::replace(&mut rest, tail));
-    }
-    std::thread::scope(|scope| {
-        let workers: Vec<_> = chunks
-            .into_iter()
-            .map(|chunk| scope.spawn(|| chunk.into_iter().map(Indexed::new).collect::<Vec<_>>()))
-            .collect();
-        workers.into_iter().flat_map(|w| w.join().expect("indexing does not panic")).collect()
-    })
+    in_parallel(sessions, Indexed::new)
 }
 
 /// A match in its context, from the conversation.

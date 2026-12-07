@@ -8,6 +8,7 @@ use std::ffi::OsStr;
 use std::io::Read;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -63,15 +64,20 @@ pub fn output(program: impl AsRef<OsStr>, args: &[impl AsRef<OsStr>], deadline: 
         .stderr(Stdio::piped())
         .spawn()
         .with_context(|| format!("could not run {name}"))?;
+    let too_long = || anyhow::anyhow!("{name} did not finish within {} seconds", deadline.as_secs_f32());
     // Read both pipes while waiting: a program that fills a pipe would otherwise wait forever.
+    // Each pipe's bytes come back on a channel, so they too are waited for only until the
+    // deadline: a process the program left running can hold its pipes open after it exits.
     let read = |pipe: Option<Box<dyn Read + Send>>| {
+        let (sender, receiver) = mpsc::channel();
         thread::spawn(move || {
             let mut bytes = Vec::new();
             if let Some(mut pipe) = pipe {
                 let _ = pipe.read_to_end(&mut bytes);
             }
-            bytes
-        })
+            let _ = sender.send(bytes);
+        });
+        receiver
     };
     let stdout = read(child.stdout.take().map(|p| Box::new(p) as _));
     let stderr = read(child.stderr.take().map(|p| Box::new(p) as _));
@@ -83,12 +89,13 @@ pub fn output(program: impl AsRef<OsStr>, args: &[impl AsRef<OsStr>], deadline: 
         if started.elapsed() > deadline {
             let _ = child.kill();
             let _ = child.wait();
-            bail!("{name} did not finish within {} seconds", deadline.as_secs());
+            return Err(too_long());
         }
         thread::sleep(Duration::from_millis(10));
     };
-    let stdout = stdout.join().unwrap_or_default();
-    let stderr = stderr.join().unwrap_or_default();
+    let rest = || deadline.saturating_sub(started.elapsed());
+    let stdout = stdout.recv_timeout(rest()).map_err(|_| too_long())?;
+    let stderr = stderr.recv_timeout(rest()).map_err(|_| too_long())?;
     if !status.success() {
         let said = String::from_utf8_lossy(&stderr).trim().to_string();
         bail!("{name} failed: {}", if said.is_empty() { status.to_string() } else { said });
@@ -99,6 +106,26 @@ pub fn output(program: impl AsRef<OsStr>, args: &[impl AsRef<OsStr>], deadline: 
 /// Whether `error` says the program is not installed.
 pub fn not_installed(error: &anyhow::Error) -> bool {
     error.root_cause().downcast_ref::<std::io::Error>().is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+}
+
+/// `work` applied to every item, spread over the machine's cores; results keep the items'
+/// order. A panic in `work` is a bug, and is passed on.
+pub fn in_parallel<T: Send, R: Send>(items: Vec<T>, work: impl Fn(T) -> R + Sync) -> Vec<R> {
+    let threads = thread::available_parallelism().map_or(4, |n| n.get()).min(16);
+    let per_thread = items.len().div_ceil(threads).max(1);
+    let mut chunks: Vec<Vec<T>> = Vec::new();
+    let mut items = items.into_iter().peekable();
+    while items.peek().is_some() {
+        chunks.push(items.by_ref().take(per_thread).collect());
+    }
+    let work = &work;
+    thread::scope(|scope| {
+        let workers: Vec<_> = chunks
+            .into_iter()
+            .map(|chunk| scope.spawn(move || chunk.into_iter().map(work).collect::<Vec<R>>()))
+            .collect();
+        workers.into_iter().flat_map(|w| w.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic))).collect()
+    })
 }
 
 /// Milliseconds since 1970, as transcripts and file times are compared.
@@ -129,6 +156,21 @@ mod tests {
         let error = output("sleep", &["10"], Duration::from_millis(200)).unwrap_err();
         assert!(error.to_string().contains("did not finish"), "{error}");
         assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn a_process_left_holding_the_output_open_does_not_outlast_the_deadline() {
+        let started = Instant::now();
+        let error = output("sh", &["-c", "sleep 10 & echo started"], Duration::from_millis(300)).unwrap_err();
+        assert!(error.to_string().contains("did not finish"), "{error}");
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn in_parallel_keeps_the_order() {
+        let squares = in_parallel((0..1000).collect(), |n: u64| n * n);
+        assert_eq!(squares, (0..1000).map(|n| n * n).collect::<Vec<_>>());
+        assert!(in_parallel(Vec::<u8>::new(), |n| n).is_empty());
     }
 
     #[test]

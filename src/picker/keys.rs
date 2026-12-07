@@ -9,6 +9,8 @@ pub enum Action {
     Open,
     Fork,
     Type(char),
+    /// Text pasted in one go (bracketed paste): never a key, so a pasted newline is not Enter.
+    Paste(String),
     Erase,
     Clear,
 }

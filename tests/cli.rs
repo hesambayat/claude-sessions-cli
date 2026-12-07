@@ -128,6 +128,29 @@ fn rm_checks_every_id_before_asking_what_runs_and_never_moves_a_running_session(
 }
 
 #[test]
+fn rm_hands_the_transcript_and_the_sessions_folder_to_the_trash() {
+    let fixture = Fixture::new("rm-moves");
+    let project = fixture.config().join("projects/-work-app");
+    fs::create_dir_all(project.join(COOKIE).join("subagents")).unwrap();
+    let handed = fixture.dir.join("handed");
+    let trash = fixture.dir.join("trash");
+    fs::write(&trash, format!("#!/bin/sh\nfor path; do echo \"$path\" >> '{}'; done\n", handed.display())).unwrap();
+    make_executable(&trash);
+    let moved = fixture.command(&["rm", COOKIE]).env("CLAUDE_SESSIONS_TRASH_BIN", &trash).output().unwrap();
+    assert_eq!(moved.status.code(), Some(0), "{}", stderr(&moved));
+    assert_eq!(stdout(&moved).trim(), format!("trashed: {COOKIE}"));
+    let mut paths: Vec<String> = fs::read_to_string(&handed).unwrap().lines().map(str::to_string).collect();
+    paths.sort();
+    let expected = [project.join(COOKIE), project.join(format!("{COOKIE}.jsonl"))];
+    assert_eq!(paths, expected.map(|p| p.display().to_string()));
+
+    fs::write(&trash, "#!/bin/sh\necho 'trash is full' >&2; exit 1\n").unwrap();
+    let failed = fixture.command(&["rm", COOKIE]).env("CLAUDE_SESSIONS_TRASH_BIN", &trash).output().unwrap();
+    assert_eq!(failed.status.code(), Some(1));
+    assert!(stderr(&failed).contains("trash is full"), "{}", stderr(&failed));
+}
+
+#[test]
 fn rm_moves_nothing_when_what_runs_cannot_be_read() {
     let fixture = Fixture::new("rm-blind");
     let blind =

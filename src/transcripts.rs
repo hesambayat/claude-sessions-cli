@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-use crate::system::millis;
+use crate::system::{in_parallel, millis};
 
 /// A session as search sees it.
 #[derive(Debug, Clone, PartialEq)]
@@ -67,7 +67,11 @@ pub fn read_transcript(id: &str, text: &str, last_at: Option<u64>) -> Option<Ses
                 if flagged("isSidechain") || flagged("isMeta") || flagged("isCompactSummary") {
                     continue;
                 }
-                set_if_nonempty(&mut r.cwd, string("cwd"));
+                // The folder it started in: its transcript is filed under it, and `claude
+                // --resume` finds it from there. Later lines may say where a shell went since.
+                if r.cwd.is_empty() {
+                    set_if_nonempty(&mut r.cwd, string("cwd"));
+                }
                 set_if_nonempty(&mut r.branch, string("gitBranch"));
                 let said = message_text(entry.pointer("/message/content"));
                 if said.is_empty() {
@@ -183,18 +187,7 @@ pub fn project_listings(projects: &Path) -> Vec<(PathBuf, Vec<String>)> {
 /// `cleanupPeriodDays` (30 by default), so older sessions are gone. Project folders are read in
 /// parallel: reading is most of the start-up time.
 pub fn past_sessions(projects: &Path) -> Vec<Session> {
-    let listings = project_listings(projects);
-    let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).min(16);
-    let per_thread = listings.len().div_ceil(threads).max(1);
-    std::thread::scope(|scope| {
-        let workers: Vec<_> = listings
-            .chunks(per_thread)
-            .map(|chunk| {
-                scope.spawn(move || chunk.iter().flat_map(|(dir, names)| read_project(dir, names)).collect::<Vec<_>>())
-            })
-            .collect();
-        workers.into_iter().flat_map(|w| w.join().unwrap_or_default()).collect()
-    })
+    in_parallel(project_listings(projects), |(dir, names)| read_project(&dir, &names)).into_iter().flatten().collect()
 }
 
 /// The sessions of one project folder.
@@ -229,7 +222,7 @@ mod tests {
     fn keeps_the_conversation_words_and_a_title_and_nothing_else() {
         let text = [
             line(serde_json::json!({"type":"user","cwd":"/work/app","gitBranch":"main","message":{"content":"Fix the <b>refund</b> rounding<system-reminder>secret</system-reminder>"}})),
-            line(serde_json::json!({"type":"assistant","message":{"content":[{"type":"text","text":"Done."},{"type":"tool_use","name":"Bash"}]}})),
+            line(serde_json::json!({"type":"assistant","cwd":"/work/app/sub","message":{"content":[{"type":"text","text":"Done."},{"type":"tool_use","name":"Bash"}]}})),
             line(serde_json::json!({"type":"user","isMeta":true,"message":{"content":"injected"}})),
             line(serde_json::json!({"type":"user","isSidechain":true,"message":{"content":"subagent"}})),
             "{\"type\":\"user\",\"message\":".to_string(), // being written
@@ -238,7 +231,7 @@ mod tests {
         let read = read_transcript("id", &text, Some(7)).unwrap();
         assert_eq!((read.id.as_str(), read.last_at), ("id", Some(7)));
         assert_eq!(read.title, "Fix the refund rounding");
-        assert_eq!(read.cwd, "/work/app");
+        assert_eq!(read.cwd, "/work/app", "the folder it started in");
         assert_eq!(read.branch, "main");
         assert_eq!(read.text, "Fix the  refund  rounding\n\nDone.");
     }
