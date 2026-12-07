@@ -34,8 +34,9 @@ const AFTER_HELP: &str = "\
 In the picker:
   type        search titles, ids, folders, branches and the conversations
   ↑ ↓         move (also ^P ^N)
-  enter       open: a running session comes to the front where it runs (cmux, tmux or
-              Terminal.app); an ended one resumes here, in its folder (claude --resume)
+  enter       open: a running session comes to the front where it runs (tmux, cmux,
+              WezTerm, iTerm2 or Terminal.app); an ended one resumes here, in its folder
+              (claude --resume)
   ^F          fork: continue it here under a new id (claude --resume --fork-session)
   ^U          clear the query
   esc, ^C     quit

@@ -8,8 +8,9 @@ Claude Code's own `claude --resume` lists the sessions of one folder by title. T
 the words of every conversation in every folder, then:
 
 - **Enter** on an ended session resumes it right here, in its own folder (`claude --resume`).
-- **Enter** on a running session brings it to the front where it runs (cmux, tmux or
-  Terminal.app). A running session is never started a second time.
+- **Enter** on a running session brings it to the front where it runs: tmux, cmux, WezTerm,
+  iTerm2 or Terminal.app. In any other terminal (Ghostty, Kitty, …) it says which one, and ^F
+  continues it here as a fork instead. A running session is never started a second time.
 - **^F** forks it: a new session that continues from it (`--fork-session`).
 
 It is one small binary with no runtime. It never sends anything anywhere, and changes files
@@ -79,6 +80,8 @@ it, changing nothing else in Claude Code's `settings.json`. A session already de
 - Where sessions are: `~/.claude/projects`, or `$CLAUDE_CONFIG_DIR/projects`.
 - Running sessions come from `claude agents --json`, a research preview of Claude Code.
 - cmux answers programs started outside it only when Settings, Automation allows them.
+- iTerm2 and Terminal.app are asked through AppleScript: macOS asks once whether this may
+  control them. Run claude inside tmux to bring it forward from any terminal.
 - `NO_COLOR` turns the colours off.
 - Every program it asks (`claude`, `ps`, tmux, cmux, `osascript`) has a few seconds to answer,
   so a hung one cannot hang the picker.

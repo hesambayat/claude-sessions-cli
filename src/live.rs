@@ -12,7 +12,7 @@ use anyhow::{Context, Result};
 use serde_json::Value;
 
 use crate::system::{QUICK, SLOW, claude_bin, output};
-use crate::terminals::{Location, cmux, tmux};
+use crate::terminals::{Location, Panes};
 
 /// What a running session is doing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -70,8 +70,8 @@ impl Live {
 pub fn read() -> Result<Live> {
     let json = output(claude_bin(), &["agents", "--json", "--all"], SLOW).context("could not list running sessions")?;
     let mut live = parse_agents(&json)?;
-    let ps = output("ps", &["-A", "-o", "pid=,tty=,command="], QUICK).unwrap_or_default();
-    locate(&mut live.sessions, &parse_ps(&ps), &tmux::panes(), &cmux::panes());
+    let ps = output("ps", &["-A", "-o", "pid=,ppid=,tty=,command="], QUICK).unwrap_or_default();
+    locate(&mut live.sessions, &parse_ps(&ps), &Panes::read());
     Ok(live)
 }
 
@@ -123,66 +123,93 @@ fn is_safe_short_id(id: &str) -> bool {
     !id.is_empty() && !id.starts_with('-') && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
-/// One process with a terminal, from `ps`.
+/// One process, from `ps`.
 #[derive(Debug, PartialEq)]
 pub struct Process {
     pid: u32,
-    tty: String,
+    parent: u32,
+    /// Its terminal; None for one without ("??" on macOS, "?" on Linux, "-" elsewhere).
+    tty: Option<String>,
     command: String,
 }
 
-/// `ps -A -o pid=,tty=,command=`: the processes that have a terminal.
+/// `ps -A -o pid=,ppid=,tty=,command=`.
 pub fn parse_ps(ps: &str) -> Vec<Process> {
     ps.lines()
         .filter_map(|line| {
             let mut parts = line.split_whitespace();
             let pid = parts.next()?.parse().ok()?;
+            let parent = parts.next()?.parse().ok()?;
             let tty = parts.next()?;
-            // No terminal: "??" on macOS, "?" on Linux, "-" elsewhere.
-            if tty.starts_with('?') || tty == "-" {
-                return None;
-            }
-            let tty = if tty.starts_with("/dev/") { tty.to_string() } else { format!("/dev/{tty}") };
-            Some(Process { pid, tty, command: parts.collect::<Vec<_>>().join(" ") })
+            let tty = match tty {
+                t if t.starts_with('?') || t == "-" => None,
+                t if t.starts_with("/dev/") => Some(t.to_string()),
+                t => Some(format!("/dev/{t}")),
+            };
+            Some(Process { pid, parent, tty, command: parts.collect::<Vec<_>>().join(" ") })
         })
         .collect()
 }
 
-/// The `claude attach <target>` clients: (tty, target).
-fn attach_clients(processes: &[Process]) -> Vec<(&str, &str)> {
+/// The `claude attach <target>` clients that have a terminal: (process, target).
+fn attach_clients(processes: &[Process]) -> Vec<(&Process, &str)> {
     processes
         .iter()
+        .filter(|p| p.tty.is_some())
         .filter_map(|p| {
             // The command itself must be claude (any path to it): `vim claude attach.md` is not.
             let mut words = p.command.splitn(3, ' ');
             let program = words.next()?;
             let is_claude = program == "claude" || program.ends_with("/claude");
-            (is_claude && words.next()? == "attach").then(|| (p.tty.as_str(), words.next().unwrap_or("").trim()))
+            (is_claude && words.next()? == "attach").then(|| (p, words.next().unwrap_or("").trim()))
         })
         .collect()
+}
+
+/// The app that owns the terminal `process` runs in: the nearest process above it that has no
+/// terminal of its own (the terminal emulator, or sshd), by its name. None when there is none
+/// below the system's first process.
+fn terminal_app(process: &Process, processes: &[Process]) -> Option<String> {
+    let mut current = process;
+    for _ in 0..64 {
+        let parent = processes.iter().find(|p| p.pid == current.parent && p.pid > 1)?;
+        if parent.tty.is_none() {
+            return Some(program_name(&parent.command));
+        }
+        current = parent;
+    }
+    None
+}
+
+/// A program's name as people say it: a macOS app by its bundle ("Ghostty" for
+/// `/Applications/Ghostty.app/Contents/MacOS/ghostty`), else the command's file name.
+fn program_name(command: &str) -> String {
+    if let Some(end) = command.find(".app/Contents/MacOS/") {
+        return command[..end].rsplit('/').next().unwrap_or("").to_string();
+    }
+    let program = command.split_whitespace().next().unwrap_or("");
+    program.rsplit('/').next().unwrap_or(program).trim_end_matches(':').to_string()
 }
 
 /// Ties each session to the terminal that shows it. An interactive session: its own process's
 /// tty. A background session: the tty of a `claude attach` naming it and no other session (its
 /// own tty belongs to Claude Code's background service, and no window shows it).
-pub fn locate(
-    sessions: &mut [LiveSession],
-    processes: &[Process],
-    tmux: &HashMap<String, tmux::Pane>,
-    cmux: &HashMap<String, cmux::Pane>,
-) {
+pub fn locate(sessions: &mut [LiveSession], processes: &[Process], panes: &Panes) {
     // An attach that names more than one session shows neither: which one it shows is unknown.
-    let attaches: Vec<(&str, &str)> = attach_clients(processes)
+    let attaches: Vec<(&Process, &str)> = attach_clients(processes)
         .into_iter()
         .filter(|(_, target)| sessions.iter().filter(|s| attach_names(target, s)).count() == 1)
         .collect();
     for session in sessions.iter_mut() {
-        let tty = if session.background {
-            attaches.iter().find(|(_, target)| attach_names(target, session)).map(|(tty, _)| *tty)
+        let shown_by = if session.background {
+            attaches.iter().find(|(_, target)| attach_names(target, session)).map(|(process, _)| *process)
         } else {
-            session.pid.and_then(|pid| processes.iter().find(|p| p.pid == pid)).map(|p| p.tty.as_str())
+            session.pid.and_then(|pid| processes.iter().find(|p| p.pid == pid))
         };
-        session.location = tty.map(|tty| Location::of(tty, tmux, cmux));
+        session.location = shown_by.and_then(|process| {
+            let tty = process.tty.as_deref()?;
+            Some(Location::of(tty, panes, terminal_app(process, processes)))
+        });
     }
 }
 
@@ -212,7 +239,7 @@ mod tests {
 
     fn located(ps: &str) -> Vec<Option<String>> {
         let mut live = parse_agents(AGENTS).unwrap();
-        locate(&mut live.sessions, &parse_ps(ps), &HashMap::new(), &HashMap::new());
+        locate(&mut live.sessions, &parse_ps(ps), &Panes::default());
         live.sessions.iter().map(|s| s.location.as_ref().map(|l| l.tty.clone())).collect()
     }
 
@@ -247,25 +274,25 @@ mod tests {
     }
 
     #[test]
-    fn ps_rows_from_macos_and_linux_without_a_terminal_are_skipped() {
+    fn ps_rows_from_macos_and_linux_with_and_without_a_terminal() {
         let rows = parse_ps(
-            "10 ttys001 claude\n11 pts/3 /usr/bin/claude --x\n12 ?? daemon\n13 ? kworker\n14 - init\nnot a row",
+            "10 1 ttys001 claude\n11 1 pts/3 /usr/bin/claude --x\n12 1 ?? daemon\n13 1 ? kworker\n14 1 - init\nnot a row",
         );
-        let ttys: Vec<&str> = rows.iter().map(|p| p.tty.as_str()).collect();
-        assert_eq!(ttys, ["/dev/ttys001", "/dev/pts/3"]);
+        let ttys: Vec<Option<&str>> = rows.iter().map(|p| p.tty.as_deref()).collect();
+        assert_eq!(ttys, [Some("/dev/ttys001"), Some("/dev/pts/3"), None, None, None]);
     }
 
     #[test]
     fn a_session_is_where_its_process_or_its_only_attach_runs() {
-        let ps = "10 ttys001 claude\n20 ? claude --bg\n40 pts/3 /usr/local/bin/claude\n\
-                  99 ttys009 /opt/bin/claude attach bg2\n98 ttys008 vim claude attach bg2";
+        let ps = "10 1 ttys001 claude\n20 1 ? claude --bg\n40 1 pts/3 /usr/local/bin/claude\n\
+                  99 1 ttys009 /opt/bin/claude attach bg2\n98 1 ttys008 vim claude attach bg2";
         assert_eq!(
             located(ps),
             [Some("/dev/ttys001".into()), Some("/dev/ttys009".into()), Some("/dev/pts/3".into()), None]
         );
-        let by_prefix = "99 ttys009 claude attach 2222";
+        let by_prefix = "99 1 ttys009 claude attach 2222";
         assert_eq!(located(by_prefix)[1].as_deref(), Some("/dev/ttys009"), "4 characters of the id name it");
-        let too_short = "99 ttys009 claude attach 222";
+        let too_short = "99 1 ttys009 claude attach 222";
         assert_eq!(located(too_short)[1], None);
     }
 
@@ -276,16 +303,43 @@ mod tests {
             {"sessionId":"abcd2222-0000-4000-8000-000000000000","id":"x2","pid":2,"status":"idle","kind":"background"}
         ]"#;
         let mut live = parse_agents(agents).unwrap();
-        locate(&mut live.sessions, &parse_ps("9 ttys009 claude attach abcd"), &HashMap::new(), &HashMap::new());
+        locate(&mut live.sessions, &parse_ps("9 1 ttys009 claude attach abcd"), &Panes::default());
         assert!(live.sessions.iter().all(|s| s.location.is_none()));
     }
 
     #[test]
     fn a_located_session_knows_its_tmux_pane() {
         let mut live = parse_agents(AGENTS).unwrap();
-        let tmux = HashMap::from([("/dev/ttys001".into(), tmux::Pane { id: "%3".into(), label: "work:1.0".into() })]);
-        locate(&mut live.sessions, &parse_ps("10 ttys001 claude"), &tmux, &HashMap::new());
+        let panes = Panes {
+            tmux: HashMap::from([(
+                "/dev/ttys001".into(),
+                crate::terminals::tmux::Pane { id: "%3".into(), label: "work:1.0".into() },
+            )]),
+            ..Panes::default()
+        };
+        locate(&mut live.sessions, &parse_ps("10 1 ttys001 claude"), &panes);
         let location = live.sessions[0].location.as_ref().unwrap();
         assert!(matches!(&location.place, Place::Tmux(pane) if pane.id == "%3"));
+    }
+
+    #[test]
+    fn the_terminal_app_is_the_nearest_process_above_without_a_terminal() {
+        let mut live = parse_agents(AGENTS).unwrap();
+        let ps = "1 0 ?? /sbin/launchd\n\
+                  500 1 ?? /Applications/Ghostty.app/Contents/MacOS/ghostty\n\
+                  501 500 ttys004 /usr/bin/login -flp me\n\
+                  502 501 ttys004 -fish\n\
+                  10 502 ttys004 claude\n\
+                  600 1 ?? sshd: me@pts/3\n\
+                  40 600 pts/3 /usr/local/bin/claude";
+        locate(&mut live.sessions, &parse_ps(ps), &Panes::default());
+        let labels: Vec<Option<String>> =
+            live.sessions.iter().map(|s| s.location.as_ref().map(crate::terminals::Location::label)).collect();
+        assert_eq!(labels, [Some("Ghostty (ttys004)".into()), None, Some("sshd (pts/3)".into()), None]);
+        assert_eq!(
+            program_name("/Applications/Visual Studio Code.app/Contents/MacOS/Electron --x"),
+            "Visual Studio Code"
+        );
+        assert_eq!(program_name("/usr/libexec/gnome-terminal-server"), "gnome-terminal-server");
     }
 }

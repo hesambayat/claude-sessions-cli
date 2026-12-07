@@ -3,6 +3,7 @@
 use anyhow::Result;
 
 use crate::system::{QUICK, SLOW, output};
+use crate::terminals::is_device_tty;
 
 const FOCUS_TAB: &str = r#"
 on run argv
@@ -26,13 +27,9 @@ end run"#;
 /// Brings forward the Terminal.app tab that owns `tty`. False when none does. Terminal.app is
 /// only asked when it already runs, so this never launches it.
 pub fn focus_tab(tty: &str) -> Result<bool> {
-    if !cfg!(target_os = "macos") {
+    if !cfg!(target_os = "macos") || !is_device_tty(tty) || output("pgrep", &["-x", "Terminal"], QUICK).is_err() {
         return Ok(false);
     }
-    let valid =
-        tty.strip_prefix("/dev/tty").is_some_and(|rest| rest.chars().all(|c| c.is_ascii_alphanumeric() || c == '.'));
-    if !valid || output("pgrep", &["-x", "Terminal"], QUICK).is_err() {
-        return Ok(false);
-    }
+    // SLOW: the first time, macOS asks whether this may control Terminal.app.
     Ok(output("osascript", &["-e", FOCUS_TAB, tty], SLOW)?.trim() == "focused")
 }

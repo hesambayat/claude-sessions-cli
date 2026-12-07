@@ -38,8 +38,13 @@ pub fn open(session: &Session, fork: bool, home: &str) -> Result<Opened> {
     };
     match plan(session, &live, fork, home) {
         Plan::Focus(running) => {
-            let Some(location) = &running.location else { bail!("it is running, but no terminal shows it") };
-            terminals::focus(location).map(Opened::Focused).context("it is running, but could not be brought forward")
+            // It stays running where it is; a fork continues it here without starting it twice.
+            let Some(location) = &running.location else {
+                bail!("it is running, but no terminal shows it; ^F continues it here as a fork")
+            };
+            terminals::focus(location)
+                .map(Opened::Focused)
+                .map_err(|error| anyhow::anyhow!("{error:#}; ^F continues it here as a fork"))
         }
         Plan::Here { cwd, args } => {
             if !Path::new(&cwd).is_dir() {
@@ -91,7 +96,7 @@ pub fn exec_here(cwd: &str, args: &[String]) -> anyhow::Error {
 mod tests {
     use super::*;
     use crate::live::{locate, parse_agents, parse_ps};
-    use std::collections::HashMap;
+    use crate::terminals::Panes;
 
     fn session(id: &str) -> Session {
         let mut session = crate::test_support::session(id, "t", "", 1);
@@ -143,7 +148,7 @@ mod tests {
     #[test]
     fn a_background_session_an_attach_already_shows_is_focused_not_attached_again() {
         let mut live = parse_agents(LIVE).unwrap();
-        locate(&mut live.sessions, &parse_ps("9 ttys009 claude attach bg1"), &HashMap::new(), &HashMap::new());
+        locate(&mut live.sessions, &parse_ps("9 1 ttys009 claude attach bg1"), &Panes::default());
         let background = session("bbbbbbbb-0000-4000-8000-000000000000");
         assert!(matches!(plan(&background, &live, false, "/home"), Plan::Focus(_)));
     }
