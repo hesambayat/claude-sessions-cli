@@ -254,8 +254,10 @@ fn draw_line(out: &mut impl Write, line: &Line, colour: bool) -> Result<()> {
             Tone::Dim => style.attributes.set(Attribute::Dim),
             Tone::Cursor => style.attributes.set(Attribute::Reverse),
             Tone::Live if colour => style.foreground_color = Some(Color::Green),
-            Tone::Match if colour => style.foreground_color = Some(Color::Yellow),
-            Tone::Live | Tone::Match => style.attributes.set(Attribute::Bold),
+            Tone::Match | Tone::Warn if colour => style.foreground_color = Some(Color::Yellow),
+            Tone::Alert if colour => style.foreground_color = Some(Color::Red),
+            Tone::Live | Tone::Match | Tone::Alert => style.attributes.set(Attribute::Bold),
+            Tone::Warn => {}
         }
         queue!(out, PrintStyledContent(StyledContent::new(style, text.as_str())))?;
     }

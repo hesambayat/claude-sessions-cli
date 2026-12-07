@@ -44,6 +44,10 @@ In the picker:
   ^U          clear the query
   esc, ^C     quit
 
+Colours (NO_COLOR turns them off):
+  age         up to 3 days bright, under a month dim, under 3 months yellow, older red
+  size        under 10 MB dim, 10 to 100 MB yellow, over 100 MB red
+
 Claude Code deletes sessions it has not used for 30 days, unless told otherwise: see
 claude-sessions keep. A query that starts with - or is a command's name (rm, keep, help) goes
 after --: claude-sessions -- keep going";

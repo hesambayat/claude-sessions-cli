@@ -14,9 +14,11 @@ the words of every conversation in every folder, then:
 - **^F** forks it: a new session that continues from it (`--fork-session`).
 - **^Y** copies its id.
 
-Each result shows its title, whether it runs (and whether in the background), when it was
-last used, then its short id, its size on disk (its transcript and its folder: subagents,
-large tool output), its folder and branch, and where it matched.
+Each result shows its title, whether it runs (and whether in the background) and its short
+id; under that its folder and branch, where it matched, when it was last used and its size on
+disk (its transcript and its folder: subagents, large tool output). Ages and sizes are
+coloured: an age up to 3 days bright, under a month dim, under 3 months yellow, older red; a
+size under 10 MB dim, 10 to 100 MB yellow, over 100 MB red.
 
 It is one small binary with no runtime. It never sends anything anywhere, and changes files
 only when you run `rm` or `keep`.
@@ -113,7 +115,7 @@ tool calls and their output, subagents, and context Claude Code adds to a turn.
 - cmux answers programs started outside it only when Settings, Automation allows them.
 - iTerm2 and Terminal.app are asked through AppleScript: macOS asks once whether this may
   control them. Run claude inside tmux to bring it forward from any terminal.
-- "bg" marks a background session, as far as `claude agents` still knows: transcripts do not
+- `[bg]` marks a background session, as far as `claude agents` still knows: transcripts do not
   record it, so an old background session shows no mark.
 - ^Y copies with `pbcopy`, or on Linux `wl-copy`, `xclip` or `xsel`. Without one, or over
   SSH, it asks the terminal to copy (OSC 52): iTerm2, WezTerm, Kitty and Ghostty do; tmux

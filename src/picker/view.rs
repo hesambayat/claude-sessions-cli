@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::live::Attention;
 use crate::search::Snippet;
-use crate::text::{ago, fit, fit_end, short_path, size, width};
+use crate::text::{ago, days_ago, fit, fit_end, short_path, size, width};
 use crate::transcripts::Session;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -16,6 +16,10 @@ pub enum Tone {
     Live,
     /// The match in a snippet.
     Match,
+    /// Worth a look: an age or a size past the first step.
+    Warn,
+    /// Past the last step: very old, or very large.
+    Alert,
     /// The text cursor.
     Cursor,
 }
@@ -86,27 +90,9 @@ pub fn lines(s: &Screen) -> Vec<Line> {
 
     let start = first_shown(s.selected, s.height);
     for (index, row) in s.rows.iter().enumerate().skip(start).take(page_size(s.height)) {
-        let session = row.session;
-        let state = s.live.get(&session.id);
-        let state_said = state.map(|state| format!("● {state}"));
-        let background = s.background.contains(&session.id).then(|| "bg".to_string());
-        let when = Some(ago(session.last_at, s.now)).filter(|w| !w.is_empty());
-        let right = [state_said, background, when].into_iter().flatten().collect::<Vec<_>>().join(" · ");
-        // The right side gives way first on a narrow terminal: the title says which session.
-        let right = fit(&right, w / 2);
-        let name = if session.title.is_empty() { session.id.get(..8).unwrap_or(&session.id) } else { &session.title };
-        let title = fit(name, w.saturating_sub(3 + width(&right)));
-        let gap = " ".repeat(w.saturating_sub(2 + width(&title) + width(&right)).max(1));
         let chosen = index == s.selected;
-        out.push(vec![
-            ((if chosen { "▸ " } else { "  " }).into(), Tone::Bold),
-            (title, if chosen { Tone::Bold } else { Tone::Plain }),
-            (gap, Tone::Plain),
-            (right, if state.is_some() { Tone::Live } else { Tone::Dim }),
-        ]);
-        let mut detail = vec![("  ".to_string(), Tone::Plain)];
-        detail.extend(detail_line(row, w.saturating_sub(2), s.home));
-        out.push(detail);
+        out.push(title_line(s, row.session, chosen));
+        out.push(detail_line(row, w, s.home, s.now));
     }
     if s.rows.is_empty() {
         let none = if s.query.trim().is_empty() { "  No sessions yet." } else { "  No session matches." };
@@ -119,26 +105,104 @@ pub fn lines(s: &Screen) -> Vec<Line> {
     out
 }
 
-/// Short id, size, folder and branch, then the match in its context. The first four take at
-/// most half the line, unless the match leaves more: the match is what was searched for.
-fn detail_line(row: &Row, w: usize, home: &str) -> Line {
-    let session = row.session;
+/// Title and whether it runs (and in the background) on the left; the short id on the right.
+fn title_line(s: &Screen, session: &Session, chosen: bool) -> Line {
+    let w = s.width;
     let short_id = session.id.get(..8).unwrap_or(&session.id);
-    let mut place = format!("{short_id} · {} · {}", size(session.size), short_path(&session.cwd, home));
-    if !session.branch.is_empty() {
-        place = format!("{place} · {}", session.branch);
+    let state = s.live.get(&session.id);
+    let said = [state.map(|state| format!("● {state}")), s.background.contains(&session.id).then(|| "[bg]".into())];
+    let said = said.into_iter().flatten().collect::<Vec<_>>().join(" ");
+    // An untitled session goes by its id already; the id on the right would say it twice.
+    let (name, right) = match session.title.is_empty() {
+        true => (short_id, Vec::new()),
+        false => (session.title.as_str(), vec![(short_id.to_string(), if chosen { Tone::Bold } else { Tone::Plain })]),
+    };
+    let said = if said.is_empty() { said } else { fit(&format!("  {said}"), w.saturating_sub(2) / 2) };
+    let mut left = vec![
+        ((if chosen { "▸ " } else { "  " }).into(), Tone::Bold),
+        (String::new(), if chosen { Tone::Bold } else { Tone::Plain }),
+        (said, if state.is_some() { Tone::Live } else { Tone::Dim }),
+    ];
+    // The id gives way first on a narrow terminal: the title keeps half the line, or all it needs.
+    let keep = width(name).min(w / 2);
+    let right = if line_width(&left) + keep + line_width(&right) < w { right } else { Vec::new() };
+    let title_room = w.saturating_sub(line_width(&left) + line_width(&right) + usize::from(!right.is_empty()));
+    left[1].0 = fit(name, title_room);
+    spread(left, right, w)
+}
+
+/// Folder and branch, then the match in its context, on the left; how long ago and how large
+/// on the right. Folder and branch take at most half of their room, unless the match leaves
+/// more: the match is what was searched for.
+fn detail_line(row: &Row, w: usize, home: &str, now: u64) -> Line {
+    let session = row.session;
+    let mut right = Vec::new();
+    if let Some(last_at) = session.last_at {
+        right.push((ago(Some(last_at), now), age_tone(days_ago(last_at, now))));
+        right.push((" | ".into(), Tone::Dim));
     }
-    let Some(snippet) = row.snippet else { return vec![(fit(&place, w), Tone::Dim)] };
-    // At most half the line, or more when the snippet is short enough to leave it unused.
-    let snippet_width = width(&snippet.before) + width(&snippet.matched) + width(&snippet.after);
-    let head_room = (w / 2).max(w.saturating_sub(snippet_width + 3));
-    let head = format!("{} · ", fit(&place, head_room.saturating_sub(3)));
-    let room = w.saturating_sub(width(&head));
-    let matched = fit(&snippet.matched, room);
-    let left = room - width(&matched);
-    let before = fit_end(&snippet.before, left / 2);
-    let after = fit(&snippet.after, left - width(&before));
-    vec![(head, Tone::Dim), (before, Tone::Dim), (matched, Tone::Match), (after, Tone::Dim)]
+    right.push((format!("{:>6}", size(session.size)), size_tone(session.size)));
+    // The right side gives way first on a narrow terminal: the title says which session.
+    let right = if line_width(&right) < w / 2 { right } else { Vec::new() };
+    let room = w.saturating_sub(2 + line_width(&right) + usize::from(!right.is_empty()));
+
+    let mut place = short_path(&session.cwd, home);
+    // HEAD is what Claude Code records outside a repository, or on no branch: nothing to say.
+    if !session.branch.is_empty() && session.branch != "HEAD" {
+        place = format!("{place} ⌥ {}", session.branch);
+    }
+    let mut left = vec![("  ".to_string(), Tone::Plain)];
+    match row.snippet {
+        None => left.push((fit(&place, room), Tone::Dim)),
+        Some(snippet) => {
+            let snippet_width = width(&snippet.before) + width(&snippet.matched) + width(&snippet.after);
+            let head_room = (room / 2).max(room.saturating_sub(snippet_width + 3));
+            let head = format!("{} · ", fit(&place, head_room.saturating_sub(3)));
+            let rest = room.saturating_sub(width(&head));
+            let matched = fit(&snippet.matched, rest);
+            let spare = rest - width(&matched);
+            let before = fit_end(&snippet.before, spare / 2);
+            let after = fit(&snippet.after, spare - width(&before));
+            left.extend([(head, Tone::Dim), (before, Tone::Dim), (matched, Tone::Match), (after, Tone::Dim)]);
+        }
+    }
+    spread(left, right, w)
+}
+
+/// Up to 3 days bright, under a month dim, under 3 months yellow, older red. In days as shown,
+/// so "3d ago" is bright and "4d ago" dim.
+fn age_tone(days: u64) -> Tone {
+    match days {
+        0..=3 => Tone::Plain,
+        4..30 => Tone::Dim,
+        30..90 => Tone::Warn,
+        _ => Tone::Alert,
+    }
+}
+
+/// Under 10 MB dim, 10 to 100 MB yellow, over 100 MB red: most sessions take a few MB, so
+/// colour marks the large ones. In sizes as shown: 9,950,000 bytes shows as "10 MB",
+/// 100,500,000 as "100 MB" (a half rounds to even).
+fn size_tone(bytes: u64) -> Tone {
+    match bytes {
+        ..9_950_000 => Tone::Dim,
+        9_950_000..=100_500_000 => Tone::Warn,
+        _ => Tone::Alert,
+    }
+}
+
+/// `left`, then `right` against the last column. Together they must fit in `w`.
+fn spread(mut left: Line, right: Line, w: usize) -> Line {
+    if !right.is_empty() {
+        let gap = w.saturating_sub(line_width(&left) + line_width(&right)).max(1);
+        left.push((" ".repeat(gap), Tone::Plain));
+        left.extend(right);
+    }
+    left
+}
+
+fn line_width(line: &Line) -> usize {
+    line.iter().map(|(text, _)| width(text)).sum()
 }
 
 #[cfg(test)]
@@ -197,14 +261,14 @@ mod tests {
         assert_eq!(lines.len(), 6);
         assert!(lines[0].starts_with("› refund"));
         assert!(lines[1].starts_with("2 of 9 match"));
-        assert!(lines[2].starts_with("  session 1") && lines[2].ends_with("● idle · 1h ago"), "{}", lines[2]);
+        assert!(lines[2].starts_with("  session 1  ● idle  ") && lines[2].ends_with(" 10000000"), "{}", lines[2]);
         assert!(
-            lines[3].starts_with("  10000000 · 3.2 MB · ~/Projects/app · main · ")
-                && lines[3].contains("refund rounding"),
+            lines[3].starts_with("  ~/Projects/app ⌥ main · ") && lines[3].contains("refund rounding"),
             "{}",
             lines[3]
         );
-        assert!(lines[4].starts_with("▸ session 2"));
+        assert!(lines[3].ends_with(" 1h ago | 3.2 MB"), "{}", lines[3]);
+        assert!(lines[4].starts_with("▸ session 2") && lines[4].ends_with(" 20000000"));
         assert!(lines.iter().all(|line| width(line) <= 100));
     }
 
@@ -219,7 +283,7 @@ mod tests {
         let lines = shown(&screen(&rows, &live, 110));
         assert_eq!(
             lines[3],
-            "  10000000 · 3.2 MB · ~/Projects/a-rather-long-project-name · feature/a-long-branch-name · refund bug"
+            "  ~/Projects/a-rather-long-project-name ⌥ feature/a-long-branch-name · refund bug              1h ago | 3.2 MB"
         );
     }
 
@@ -232,8 +296,30 @@ mod tests {
         let mut screen = screen(&rows, &live, 80);
         screen.background = &background;
         let lines = shown(&screen);
-        assert!(lines[2].ends_with("● running · bg · 1h ago"), "{}", lines[2]);
-        assert!(lines[4].ends_with("  bg · 2h ago"), "{}", lines[4]);
+        assert!(lines[2].starts_with("▸ session 1  ● running [bg]  "), "{}", lines[2]);
+        assert!(lines[4].starts_with("  session 2  [bg]  "), "{}", lines[4]);
+    }
+
+    #[test]
+    fn no_branch_outside_a_repository_and_no_id_twice_for_an_untitled_session() {
+        let mut untitled = session(1);
+        untitled.title.clear();
+        untitled.branch = "HEAD".into();
+        let rows = [Row { session: &untitled, snippet: None }];
+        let live = HashMap::new();
+        let lines = shown(&screen(&rows, &live, 60));
+        assert_eq!(lines[2], "▸ 10000000");
+        assert!(lines[3].starts_with("  ~/Projects/app ") && !lines[3].contains("HEAD"), "{}", lines[3]);
+    }
+
+    #[test]
+    fn ages_and_sizes_are_coloured_by_the_steps_they_are_shown_in() {
+        let tones = [0, 3, 4, 29, 30, 89, 90].map(age_tone);
+        use Tone::*;
+        assert_eq!(tones, [Plain, Plain, Dim, Dim, Warn, Warn, Alert]);
+        let sizes = [9_949_999, 9_950_000, 100_500_000, 100_500_001];
+        assert_eq!(sizes.map(size), ["9.9 MB", "10 MB", "100 MB", "101 MB"]);
+        assert_eq!(sizes.map(size_tone), [Dim, Warn, Warn, Alert]);
     }
 
     #[test]
@@ -246,7 +332,8 @@ mod tests {
             let lines = shown(&screen(&rows, &live, width));
             assert!(lines.iter().all(|line| crate::text::width(line) <= width), "width {width}: {lines:?}");
         }
-        assert_eq!(shown(&screen(&rows, &live, 30))[2], "▸ 日本語のセ…  ● needs you · …");
+        assert_eq!(shown(&screen(&rows, &live, 30))[2], "▸ 日本語のセッシ…  ● needs you");
+        assert!(shown(&screen(&rows, &live, 60))[2].ends_with("  ● needs you 10000000"));
     }
 
     #[test]
