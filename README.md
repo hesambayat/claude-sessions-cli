@@ -19,10 +19,13 @@ only when you run `rm` or `keep`.
 ## Install
 
 One file, nothing else to install. Download the one for your system, then put it on your PATH.
+Each starts in a fresh temporary folder, so it cannot clash with anything named
+`claude-sessions` where you are.
 
 ### macOS (Apple silicon and Intel)
 
 ```sh
+cd "$(mktemp -d)"
 curl -fsSL https://github.com/hesambayat/claude-sessions-cli/releases/latest/download/claude-sessions-macos.tar.gz | tar -xz
 sudo mv claude-sessions /usr/local/bin/
 ```
@@ -33,6 +36,7 @@ A binary downloaded in a browser instead is blocked once as unsigned; allow it w
 ### Linux x86_64
 
 ```sh
+cd "$(mktemp -d)"
 curl -fsSL https://github.com/hesambayat/claude-sessions-cli/releases/latest/download/claude-sessions-linux-x86_64.tar.gz | tar -xz
 sudo mv claude-sessions /usr/local/bin/
 ```
@@ -40,6 +44,7 @@ sudo mv claude-sessions /usr/local/bin/
 ### Linux arm64
 
 ```sh
+cd "$(mktemp -d)"
 curl -fsSL https://github.com/hesambayat/claude-sessions-cli/releases/latest/download/claude-sessions-linux-arm64.tar.gz | tar -xz
 sudo mv claude-sessions /usr/local/bin/
 ```
@@ -135,7 +140,9 @@ The GIF above: `cargo build --release && vhs demo/demo.tape` (needs
 never your own.
 
 Releasing: set the version in `Cargo.toml`, then push a tag `v<version>`. The release
-workflow builds the binary and attaches it to a GitHub release.
+workflow builds the binaries and publishes a GitHub release with whichever finished. A build
+that failed or never got a runner (macOS ones can wait long) is added later by
+`gh run rerun <run id> --failed`.
 
 The code, by what it owns: `transcripts` reads the sessions, `search` matches them
 (`search/normal` is the form text is compared in), `live` reads what runs now, `open` opens

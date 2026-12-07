@@ -53,8 +53,12 @@ jobs:
           name: ${{ matrix.name }}
           path: claude-sessions-${{ matrix.name }}.tar.gz*
 
+  # Publishes whatever was built, so a Mac build stuck waiting for a runner holds up nothing.
+  # Re-running a failed or cancelled build (gh run rerun <id> --failed) runs this again, and
+  # it adds that build to the release already published.
   release:
     needs: build
+    if: ${{ always() }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -65,4 +69,12 @@ jobs:
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" claude-sessions-*.tar.gz* --repo "$GITHUB_REPOSITORY" --generate-notes
+        run: |
+          shopt -s nullglob
+          files=(claude-sessions-*.tar.gz*)
+          if [ ${#files[@]} -eq 0 ]; then echo "Nothing was built."; exit 1; fi
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" "${files[@]}" --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" "${files[@]}" --repo "$GITHUB_REPOSITORY" --generate-notes
+          fi
