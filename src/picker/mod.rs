@@ -15,8 +15,9 @@ use crossterm::{cursor, queue};
 
 use crate::live::{self, Live};
 use crate::open::{self, Plan};
+use crate::retention;
 use crate::search::search;
-use crate::system::{home, now_ms, projects_dir};
+use crate::system::{home, now_ms, projects_dir, settings_file};
 use crate::terminals;
 use crate::transcripts::{Session, past_sessions};
 use keys::Action;
@@ -66,6 +67,7 @@ struct Picker {
     live: HashMap<String, &'static str>,
     message: String,
     home: String,
+    kept_days: u64,
 }
 
 /// Runs the picker. Returns a line to say once it has left the screen, if any. Opening a
@@ -79,9 +81,11 @@ pub fn run(query: String) -> Result<Option<String>> {
         live: HashMap::new(),
         message: "Reading your sessions…".into(),
         home: home(),
+        kept_days: retention::DEFAULT_DAYS,
     };
     p.draw()?;
     p.sessions = past_sessions(&projects_dir());
+    p.kept_days = retention::days(&settings_file()).ok().flatten().unwrap_or(retention::DEFAULT_DAYS);
     if let Ok(live) = live::read() {
         p.mark_live(&live);
     }
@@ -179,6 +183,7 @@ impl Picker {
             message: &self.message,
             home: &self.home,
             now: now_ms(),
+            kept_days: self.kept_days,
             width,
             height,
         });

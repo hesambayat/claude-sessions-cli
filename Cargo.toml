@@ -14,7 +14,7 @@ categories = ["command-line-utilities"]
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive"] }
 crossterm = "0.29.0"
-serde_json = "1.0.157"
+serde_json = { version = "1.0.157", features = ["preserve_order"] }
 
 [profile.release]
 lto = true

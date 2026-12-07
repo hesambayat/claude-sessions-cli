@@ -45,14 +45,16 @@ claude-sessions                  # pick: type to search, enter opens, ^F forks, 
 claude-sessions refund rounding  # start with a query
 claude-sessions --list refund    # plain rows for scripts: id, when, title, folder
 claude-sessions rm 0badc0de      # move a session to the Trash (Put Back restores it)
+claude-sessions keep              # how long Claude Code keeps sessions; keep 365 to change it
 claude-sessions --help
 ```
 
 `rm` takes a full id or its first 8 characters, refuses one that matches more than one
 session, and never moves a running session.
 
-Claude Code deletes transcripts after `cleanupPeriodDays` (30 by default), so older sessions
-are gone; raise it in `~/.claude/settings.json` to keep more.
+Claude Code quietly deletes sessions it has not used for 30 days, each time it starts. Few
+people know. `claude-sessions keep` shows the setting (`cleanupPeriodDays`) and `keep 365` sets
+it, changing nothing else in Claude Code's `settings.json`. A session already deleted is gone.
 
 ## Notes
 

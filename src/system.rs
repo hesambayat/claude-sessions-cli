@@ -13,13 +13,19 @@ pub fn home() -> String {
     std::env::var("HOME").unwrap_or_default()
 }
 
-/// Claude Code's transcripts: `<config>/projects`, where `<config>` is `$CLAUDE_CONFIG_DIR`
-/// (Claude Code's own setting) or `~/.claude`.
+/// Claude Code's folder: `$CLAUDE_CONFIG_DIR` (Claude Code's own setting) or `~/.claude`.
+fn config_dir() -> PathBuf {
+    std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(home()).join(".claude"))
+}
+
+/// Where Claude Code keeps transcripts.
 pub fn projects_dir() -> PathBuf {
-    let config = std::env::var_os("CLAUDE_CONFIG_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(home()).join(".claude"));
-    config.join("projects")
+    config_dir().join("projects")
+}
+
+/// Claude Code's user settings.
+pub fn settings_file() -> PathBuf {
+    config_dir().join("settings.json")
 }
 
 /// The `claude` command: `$CLAUDE_SESSIONS_CLAUDE_BIN`, else `claude` on `PATH`.

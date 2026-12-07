@@ -31,6 +31,8 @@ pub struct Screen<'a> {
     pub message: &'a str,
     pub home: &'a str,
     pub now: u64,
+    /// How long Claude Code keeps sessions, in days.
+    pub kept_days: u64,
     pub width: usize,
     pub height: usize,
 }
@@ -94,6 +96,9 @@ pub fn lines(s: &Screen) -> Vec<Line> {
     if s.results.is_empty() {
         let none = if s.query.trim().is_empty() { "  No sessions yet." } else { "  No session matches." };
         out.push(vec![(none.into(), Tone::Dim)]);
+        // Where an old session went: Claude Code deleted it. Few people know it does.
+        let hint = format!("  Claude Code deletes sessions after {} days unused · claude-sessions keep", s.kept_days);
+        out.push(vec![(fit(&hint, w), Tone::Dim)]);
     }
     out.truncate(s.height);
     out
@@ -159,6 +164,7 @@ mod tests {
             message: "",
             home: "/Users/me",
             now: NOW,
+            kept_days: 30,
             width: 60,
             height: 20,
         };
@@ -187,10 +193,13 @@ mod tests {
             message: "",
             home: "",
             now: NOW,
-            width: 40,
+            kept_days: 30,
+            width: 80,
             height: 10,
         };
-        assert_eq!(plain(lines(&screen).last().unwrap()), "  No session matches.");
+        let shown: Vec<String> = lines(&screen).iter().map(plain).collect();
+        assert_eq!(shown[2], "  No session matches.");
+        assert_eq!(shown[3], "  Claude Code deletes sessions after 30 days unused · claude-sessions keep");
         assert_eq!(first_shown(4, 12), 0); // 5 results fit in 12 rows
         assert_eq!(first_shown(5, 12), 5);
     }

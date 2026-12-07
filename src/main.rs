@@ -3,6 +3,7 @@
 mod live;
 mod open;
 mod picker;
+mod retention;
 mod search;
 mod system;
 mod terminals;
@@ -16,7 +17,7 @@ use std::process::ExitCode;
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 
-use crate::system::{home, now_ms, projects_dir};
+use crate::system::{home, now_ms, projects_dir, settings_file};
 use crate::text::{ago, printable, short_path};
 
 const AFTER_HELP: &str = "\
@@ -29,8 +30,8 @@ In the picker:
   ^U          clear the query
   esc, ^C     quit
 
-Claude Code deletes transcripts after cleanupPeriodDays (30 by default), so older sessions
-are not found. A query that starts with - goes after --: claude-sessions -- -x";
+Claude Code deletes sessions it has not used for 30 days, unless told otherwise: see
+claude-sessions keep. A query that starts with - goes after --: claude-sessions -- -x";
 
 #[derive(Parser)]
 #[command(version, about, after_help = AFTER_HELP, args_conflicts_with_subcommands = true)]
@@ -56,12 +57,22 @@ enum Command {
         #[arg(required = true, value_name = "ID")]
         ids: Vec<String>,
     },
+    /// Show or change how long Claude Code keeps sessions
+    ///
+    /// Claude Code deletes sessions it has not used for this many days (30 unless set), each
+    /// time it starts. This sets cleanupPeriodDays in its settings.json and changes nothing else.
+    Keep {
+        /// Days to keep sessions for, 1 to 36500 (100 years). Without it, the current value is shown.
+        #[arg(value_name = "DAYS", value_parser = clap::value_parser!(u64).range(1..=36_500))]
+        days: Option<u64>,
+    },
 }
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let result = match cli.command {
         Some(Command::Rm { ids }) => remove(&ids),
+        Some(Command::Keep { days }) => keep(days),
         None => {
             let query = cli.query.join(" ");
             // Piped, or asked to: plain rows. Else the picker, which needs a terminal both ways.
@@ -116,4 +127,27 @@ fn remove(ids: &[String]) -> Result<ExitCode> {
         }
     }
     Ok(if failed { ExitCode::FAILURE } else { ExitCode::SUCCESS })
+}
+
+/// Shows or sets how long Claude Code keeps sessions.
+fn keep(days: Option<u64>) -> Result<ExitCode> {
+    let settings = settings_file();
+    match days {
+        Some(days) => {
+            retention::set_days(&settings, days)?;
+            println!("Claude Code now keeps sessions for {days} days ({}).", settings.display());
+            println!("Sessions it already deleted are gone; settings set by your organisation still win.");
+        }
+        None => {
+            let (days, how) = match retention::days(&settings)? {
+                Some(days) => (days, format!("set in {}", settings.display())),
+                None => (retention::DEFAULT_DAYS, "the default".into()),
+            };
+            println!("Claude Code deletes sessions it has not used for {days} days ({how}).");
+            if days < 365 {
+                println!("To keep them longer: claude-sessions keep 365");
+            }
+        }
+    }
+    Ok(ExitCode::SUCCESS)
 }
