@@ -12,6 +12,11 @@ the words of every conversation in every folder, then:
   iTerm2 or Terminal.app. In any other terminal (Ghostty, Kitty, …) it says which one, and ^F
   continues it here as a fork instead. A running session is never started a second time.
 - **^F** forks it: a new session that continues from it (`--fork-session`).
+- **^Y** copies its id.
+
+Each result shows its title, whether it runs (and whether in the background), when it was
+last used, then its short id, its size on disk (its transcript and its folder: subagents,
+large tool output), its folder and branch, and where it matched.
 
 It is one small binary with no runtime. It never sends anything anywhere, and changes files
 only when you run `rm` or `keep`.
@@ -53,7 +58,7 @@ Needs [Claude Code](https://claude.com/claude-code) (`claude` on your PATH).
 ## Use
 
 ```sh
-claude-sessions                      # pick: type to search, enter opens, ^F forks, esc quits
+claude-sessions                      # pick: type, enter opens, ^F forks, ^Y copies the id
 claude-sessions refund rounding      # start with a query
 claude-sessions '"refund rounding"'  # in quotes: those words together
 claude-sessions --list refund        # plain rows for scripts: id, when, title, folder
@@ -108,6 +113,11 @@ tool calls and their output, subagents, and context Claude Code adds to a turn.
 - cmux answers programs started outside it only when Settings, Automation allows them.
 - iTerm2 and Terminal.app are asked through AppleScript: macOS asks once whether this may
   control them. Run claude inside tmux to bring it forward from any terminal.
+- "bg" marks a background session, as far as `claude agents` still knows: transcripts do not
+  record it, so an old background session shows no mark.
+- ^Y copies with `pbcopy`, or on Linux `wl-copy`, `xclip` or `xsel`. Without one, or over
+  SSH, it asks the terminal to copy (OSC 52): iTerm2, WezTerm, Kitty and Ghostty do; tmux
+  passes it on with `set -g set-clipboard on`; Terminal.app does not.
 - `NO_COLOR` turns the colours off.
 - Every program it asks (`claude`, `ps`, tmux, cmux, `osascript`) has a few seconds to answer,
   so a hung one cannot hang the picker.

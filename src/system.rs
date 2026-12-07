@@ -5,9 +5,9 @@
 //! waiting for a permission prompt, a `claude` stuck on the network) cannot hang this tool.
 
 use std::ffi::OsStr;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -82,17 +82,7 @@ pub fn output(program: impl AsRef<OsStr>, args: &[impl AsRef<OsStr>], deadline: 
     let stdout = read(child.stdout.take().map(|p| Box::new(p) as _));
     let stderr = read(child.stderr.take().map(|p| Box::new(p) as _));
     let started = Instant::now();
-    let status = loop {
-        if let Some(status) = child.try_wait()? {
-            break status;
-        }
-        if started.elapsed() > deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(too_long());
-        }
-        thread::sleep(Duration::from_millis(10));
-    };
+    let status = wait(&mut child, &name, deadline)?;
     let rest = || deadline.saturating_sub(started.elapsed());
     let stdout = stdout.recv_timeout(rest()).map_err(|_| too_long())?;
     let stderr = stderr.recv_timeout(rest()).map_err(|_| too_long())?;
@@ -101,6 +91,46 @@ pub fn output(program: impl AsRef<OsStr>, args: &[impl AsRef<OsStr>], deadline: 
         bail!("{name} failed: {}", if said.is_empty() { status.to_string() } else { said });
     }
     Ok(String::from_utf8_lossy(&stdout).into_owned())
+}
+
+/// Runs a program with `input` as what it reads, within `deadline`. What it prints is not read:
+/// a clipboard program (xclip) can leave a process behind holding its output open.
+pub fn feed(program: &str, args: &[&str], input: &[u8], deadline: Duration) -> Result<()> {
+    let mut child = Command::new(program)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .with_context(|| format!("could not run {program}"))?;
+    let written = child.stdin.take().map_or(Ok(()), |mut stdin| stdin.write_all(input));
+    // stdin is dropped by now: closed, so the program sees the end of its input.
+    if let Err(error) = written {
+        let _ = child.kill();
+        let _ = child.wait(); // never left behind unreaped
+        return Err(error).with_context(|| format!("could not write to {program}"));
+    }
+    let status = wait(&mut child, program, deadline)?;
+    if !status.success() {
+        bail!("{program} failed: {status}");
+    }
+    Ok(())
+}
+
+/// Waits for `child` until `deadline`; past it, kills it and fails.
+fn wait(child: &mut Child, name: &str, deadline: Duration) -> Result<ExitStatus> {
+    let started = Instant::now();
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(status);
+        }
+        if started.elapsed() > deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            bail!("{name} did not finish within {} seconds", deadline.as_secs_f32());
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
 }
 
 /// Whether `error` says the program is not installed.
@@ -164,6 +194,12 @@ mod tests {
         let error = output("sh", &["-c", "sleep 10 & echo started"], Duration::from_millis(300)).unwrap_err();
         assert!(error.to_string().contains("did not finish"), "{error}");
         assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn feed_gives_a_program_its_input() {
+        feed("sh", &["-c", "[ \"$(cat)\" = hello ]"], b"hello", QUICK).unwrap();
+        assert!(feed("sh", &["-c", "[ \"$(cat)\" = hello ]"], b"bye", QUICK).is_err());
     }
 
     #[test]

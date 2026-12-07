@@ -20,6 +20,9 @@ pub struct Session {
     pub branch: String,
     /// When the transcript last changed, in milliseconds.
     pub last_at: Option<u64>,
+    /// What it takes on disk, in bytes: its transcript and its folder (subagents, large
+    /// tool output).
+    pub size: u64,
     /// The conversation's words: your prompts and Claude's replies.
     pub text: String,
 }
@@ -44,7 +47,7 @@ struct Reading {
 
 /// What search keeps of a transcript: title, folder, branch and the conversation's words.
 /// `None` when it holds no words.
-pub fn read_transcript(id: &str, text: &str, last_at: Option<u64>) -> Option<Session> {
+pub fn read_transcript(id: &str, text: &str, last_at: Option<u64>, size: u64) -> Option<Session> {
     let mut r = Reading::default();
     for line in text.lines() {
         // Cheap pre-filter: most lines are tool output or bookkeeping. Claude Code writes
@@ -93,7 +96,8 @@ pub fn read_transcript(id: &str, text: &str, last_at: Option<u64>) -> Option<Ses
         Some(name) => one_line(name),
         None => r.first_prompt.chars().take(TITLE_CHARS).collect(),
     };
-    Some(Session { id: id.to_string(), title, cwd: r.cwd, branch: r.branch, last_at, text: r.words.join("\n\n") })
+    let text = r.words.join("\n\n");
+    Some(Session { id: id.to_string(), title, cwd: r.cwd, branch: r.branch, last_at, size, text })
 }
 
 /// How much of the first prompt titles a session that has no title of its own.
@@ -190,6 +194,19 @@ pub fn past_sessions(projects: &Path) -> Vec<Session> {
     in_parallel(project_listings(projects), |(dir, names)| read_project(&dir, &names)).into_iter().flatten().collect()
 }
 
+/// The bytes of every file under `dir`, links not followed; 0 when there is no such folder.
+fn folder_size(dir: &Path) -> u64 {
+    let Ok(entries) = fs::read_dir(dir) else { return 0 };
+    entries
+        .flatten()
+        .map(|entry| match entry.file_type() {
+            Ok(kind) if kind.is_dir() => folder_size(&entry.path()),
+            Ok(kind) if kind.is_file() => entry.metadata().map_or(0, |m| m.len()),
+            _ => 0,
+        })
+        .sum()
+}
+
 /// The sessions of one project folder.
 fn read_project(dir: &Path, names: &[String]) -> Vec<Session> {
     names
@@ -202,7 +219,8 @@ fn read_project(dir: &Path, names: &[String]) -> Vec<Session> {
             // Lossy: a transcript being written can end in half a character.
             let text = String::from_utf8_lossy(&bytes);
             let last_at = fs::metadata(&path).and_then(|m| m.modified()).ok().map(millis);
-            read_transcript(id, &text, last_at)
+            let size = bytes.len() as u64 + folder_size(&dir.join(id));
+            read_transcript(id, &text, last_at, size)
         })
         .collect()
 }
@@ -228,7 +246,7 @@ mod tests {
             "{\"type\":\"user\",\"message\":".to_string(), // being written
         ]
         .join("\n");
-        let read = read_transcript("id", &text, Some(7)).unwrap();
+        let read = read_transcript("id", &text, Some(7), 0).unwrap();
         assert_eq!((read.id.as_str(), read.last_at), ("id", Some(7)));
         assert_eq!(read.title, "Fix the refund rounding");
         assert_eq!(read.cwd, "/work/app", "the folder it started in");
@@ -244,8 +262,8 @@ mod tests {
             line(serde_json::json!({"type":"custom-title","customTitle":"My  name"})),
         ]
         .join("\n");
-        assert_eq!(read_transcript("id", &text, None).unwrap().title, "My name");
-        assert_eq!(read_transcript("id", "", None), None);
+        assert_eq!(read_transcript("id", &text, None, 0).unwrap().title, "My name");
+        assert_eq!(read_transcript("id", "", None, 0), None);
     }
 
     #[test]
@@ -256,7 +274,7 @@ mod tests {
             line(serde_json::json!({"type":"user","message":{"content":long}})),
         ]
         .join("\n");
-        let read = read_transcript("id", &text, None).unwrap();
+        let read = read_transcript("id", &text, None, 0).unwrap();
         assert_eq!(read.title.chars().count(), TITLE_CHARS);
         assert!(!read.text.contains("summary"));
     }
@@ -281,6 +299,8 @@ mod tests {
         let ids: Vec<&str> = sessions.iter().map(|s| s.id.as_str()).collect();
         assert_eq!(ids, [ID]);
         assert!(sessions[0].last_at.is_some());
+        let transcript = fs::metadata(project.join(format!("{ID}.jsonl"))).unwrap().len();
+        assert_eq!(sessions[0].size, transcript + said.len() as u64, "the transcript and its folder");
         assert!(past_sessions(&scratch.path().join("missing")).is_empty());
     }
 

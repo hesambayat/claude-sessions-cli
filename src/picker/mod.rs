@@ -4,7 +4,7 @@
 mod keys;
 mod view;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{Write, stdout};
 use std::time::Duration;
 
@@ -14,6 +14,7 @@ use crossterm::style::{Attribute, Color, ContentStyle, PrintStyledContent, Style
 use crossterm::terminal::{self, Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen};
 use crossterm::{cursor, queue};
 
+use crate::clipboard::{self, Copied};
 use crate::live::{self, Attention};
 use crate::open::{self, Opened};
 use crate::retention;
@@ -76,6 +77,8 @@ struct Picker {
     selected: usize,
     /// A running session's state, by session id, as read when the picker started.
     live: HashMap<String, Attention>,
+    /// The sessions known to run in the background, as read when the picker started.
+    background: HashSet<String>,
     message: String,
     home: String,
     kept_days: u64,
@@ -96,6 +99,7 @@ pub fn run(query: String) -> Result<Option<String>> {
         results: Results::default(),
         selected: 0,
         live: HashMap::new(),
+        background: HashSet::new(),
         message: "Reading your sessions…".into(),
         home: home(),
         kept_days: retention::DEFAULT_DAYS,
@@ -109,7 +113,10 @@ pub fn run(query: String) -> Result<Option<String>> {
         (index, live.join().ok().and_then(Result::ok))
     });
     p.index = index;
-    p.live = live.map(|live| live.attention()).unwrap_or_default();
+    if let Some(live) = live {
+        p.live = live.attention();
+        p.background = live.background();
+    }
     p.kept_days = retention::days(&settings).ok().flatten().unwrap_or(retention::DEFAULT_DAYS);
     p.message.clear();
     p.refresh();
@@ -153,6 +160,7 @@ impl Picker {
                 self.query.pop();
             }
             Action::Clear => self.query.clear(),
+            Action::CopyId => self.copy_id(),
         }
         Ok(Outcome::Stay)
     }
@@ -169,6 +177,17 @@ impl Picker {
         self.results = search(&self.index, within, &query, LIMIT);
         self.searched = Some(query);
         self.selected = 0;
+    }
+
+    /// Copies the selected session's full id, and says so.
+    fn copy_id(&mut self) {
+        self.refresh();
+        let Some(hit) = self.results.hits.get(self.selected) else { return };
+        let id = &self.index[hit.index].session.id;
+        self.message = match clipboard::copy(id) {
+            Copied::Clipboard => format!("Copied {id}"),
+            Copied::Terminal => format!("Asked the terminal to copy {id}"),
+        };
     }
 
     /// Opens the selected session (see the invariant in `open`). One that cannot be opened is
@@ -207,6 +226,7 @@ impl Picker {
             indexed: self.index.len(),
             selected: self.selected,
             live: &self.live,
+            background: &self.background,
             message: &self.message,
             home: &self.home,
             now: now_ms(),

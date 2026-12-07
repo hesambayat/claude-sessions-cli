@@ -14,6 +14,7 @@ pub fn session(id: &str, title: &str, text: &str, last_at: u64) -> Session {
         cwd: "/work/app".into(),
         branch: "main".into(),
         last_at: Some(last_at),
+        size: 0,
         text: text.into(),
     }
 }

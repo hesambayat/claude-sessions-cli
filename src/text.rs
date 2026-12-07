@@ -22,6 +22,23 @@ pub fn ago(timestamp: Option<u64>, now: u64) -> String {
     format!("{}d ago", rounded(hours, 24))
 }
 
+/// A size as people read it: "812 B", "4.2 KB", "38 MB", "1.1 GB" (1 KB is 1000 bytes, as
+/// Finder and most tools on Linux count).
+pub fn size(bytes: u64) -> String {
+    let units = ["B", "KB", "MB", "GB", "TB"];
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 999.5 && unit < units.len() - 1 {
+        value /= 1000.0;
+        unit += 1;
+    }
+    if unit == 0 || value >= 9.95 {
+        format!("{value:.0} {}", units[unit])
+    } else {
+        format!("{value:.1} {}", units[unit])
+    }
+}
+
 /// `path` with the home folder written as `~`.
 pub fn short_path(path: &str, home: &str) -> String {
     match path.strip_prefix(home) {
@@ -118,6 +135,12 @@ mod tests {
         assert_eq!(ago(Some(now - 5 * 60_000), now), "5m ago");
         assert_eq!(ago(Some(now - 3 * 3_600_000), now), "3h ago");
         assert_eq!(ago(Some(now - 3 * 24 * 3_600_000), now), "3d ago");
+    }
+
+    #[test]
+    fn sizes_read_like_a_file_manager_says_them() {
+        let said: Vec<String> = [0, 812, 4_200, 38_000_000, 999_999, 1_100_000_000].map(size).to_vec();
+        assert_eq!(said, ["0 B", "812 B", "4.2 KB", "38 MB", "1.0 MB", "1.1 GB"]);
     }
 
     #[test]

@@ -5,7 +5,7 @@
 //! knowledge of its shape stays in `parse_agents`. When in doubt, a session counts as running:
 //! a running session taken for ended would be started a second time.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use anyhow::{Context, Result};
@@ -57,6 +57,13 @@ pub struct Live {
 impl Live {
     pub fn get(&self, session_id: &str) -> Option<&LiveSession> {
         self.sessions.iter().find(|s| s.session_id == session_id)
+    }
+
+    /// Every session known to run in the background, running or finished. Transcripts do not
+    /// say it, so a background session `claude agents` no longer lists is not among them.
+    pub fn background(&self) -> HashSet<String> {
+        let running = self.sessions.iter().filter(|s| s.background).map(|s| s.session_id.clone());
+        running.chain(self.ended_background.keys().cloned()).collect()
     }
 
     /// Each running session's state, by session id.
@@ -263,6 +270,9 @@ mod tests {
             ids
         };
         assert_eq!(ended, ["bg3", "bg5"]);
+        let mut background: Vec<String> = live.background().into_iter().map(|id| id[..2].to_string()).collect();
+        background.sort_unstable();
+        assert_eq!(background, ["22", "33", "55"], "running and finished background sessions");
         assert!(parse_agents("{}").is_err());
     }
 

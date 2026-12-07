@@ -6,6 +6,7 @@
 #[cfg(not(unix))]
 compile_error!("claude-sessions runs on macOS and Linux: opening a session replaces the process (exec)");
 
+mod clipboard;
 mod live;
 mod open;
 mod picker;
@@ -39,6 +40,7 @@ In the picker:
               WezTerm, iTerm2 or Terminal.app); an ended one resumes here, in its folder
               (claude --resume)
   ^F          fork: continue it here under a new id (claude --resume --fork-session)
+  ^Y          copy the session's id
   ^U          clear the query
   esc, ^C     quit
 
