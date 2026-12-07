@@ -45,7 +45,6 @@ In the picker:
   esc, ^C     quit
 
 Colours (NO_COLOR turns them off):
-  age         up to 3 days bright, under a month dim, under 3 months yellow, older red
   size        under 10 MB dim, 10 to 100 MB yellow, over 100 MB red
 
 Claude Code deletes sessions it has not used for 30 days, unless told otherwise: see

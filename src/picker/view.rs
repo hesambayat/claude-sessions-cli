@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::live::Attention;
 use crate::search::Snippet;
-use crate::text::{ago, days_ago, fit, fit_end, short_path, size, width};
+use crate::text::{ago, fit, fit_end, short_path, size, width};
 use crate::transcripts::Session;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -137,8 +137,11 @@ fn title_line(s: &Screen, session: &Session, chosen: bool) -> Line {
 fn detail_line(row: &Row, w: usize, home: &str, now: u64) -> Line {
     let session = row.session;
     let mut right = Vec::new();
-    if let Some(last_at) = session.last_at {
-        right.push((ago(Some(last_at), now), age_tone(days_ago(last_at, now))));
+    let when = ago(session.last_at, now);
+    if !when.is_empty() {
+        // "2h", "3d": the column says what it is; "just now" is "now".
+        let when = when.strip_suffix(" ago").unwrap_or(if when == "just now" { "now" } else { &when });
+        right.push((when.to_string(), Tone::Dim));
         right.push((" | ".into(), Tone::Dim));
     }
     right.push((format!("{:>6}", size(session.size)), size_tone(session.size)));
@@ -167,17 +170,6 @@ fn detail_line(row: &Row, w: usize, home: &str, now: u64) -> Line {
         }
     }
     spread(left, right, w)
-}
-
-/// Up to 3 days bright, under a month dim, under 3 months yellow, older red. In days as shown,
-/// so "3d ago" is bright and "4d ago" dim.
-fn age_tone(days: u64) -> Tone {
-    match days {
-        0..=3 => Tone::Plain,
-        4..30 => Tone::Dim,
-        30..90 => Tone::Warn,
-        _ => Tone::Alert,
-    }
 }
 
 /// Under 10 MB dim, 10 to 100 MB yellow, over 100 MB red: most sessions take a few MB, so
@@ -267,7 +259,7 @@ mod tests {
             "{}",
             lines[3]
         );
-        assert!(lines[3].ends_with(" 1h ago | 3.2 MB"), "{}", lines[3]);
+        assert!(lines[3].ends_with(" 1h | 3.2 MB"), "{}", lines[3]);
         assert!(lines[4].starts_with("▸ session 2") && lines[4].ends_with(" 20000000"));
         assert!(lines.iter().all(|line| width(line) <= 100));
     }
@@ -283,7 +275,7 @@ mod tests {
         let lines = shown(&screen(&rows, &live, 110));
         assert_eq!(
             lines[3],
-            "  ~/Projects/a-rather-long-project-name ⌥ feature/a-long-branch-name · refund bug              1h ago | 3.2 MB"
+            "  ~/Projects/a-rather-long-project-name ⌥ feature/a-long-branch-name · refund bug                  1h | 3.2 MB"
         );
     }
 
@@ -313,10 +305,8 @@ mod tests {
     }
 
     #[test]
-    fn ages_and_sizes_are_coloured_by_the_steps_they_are_shown_in() {
-        let tones = [0, 3, 4, 29, 30, 89, 90].map(age_tone);
+    fn sizes_are_coloured_by_the_steps_they_are_shown_in() {
         use Tone::*;
-        assert_eq!(tones, [Plain, Plain, Dim, Dim, Warn, Warn, Alert]);
         let sizes = [9_949_999, 9_950_000, 100_500_000, 100_500_001];
         assert_eq!(sizes.map(size), ["9.9 MB", "10 MB", "100 MB", "101 MB"]);
         assert_eq!(sizes.map(size_tone), [Dim, Warn, Warn, Alert]);

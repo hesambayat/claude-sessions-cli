@@ -21,11 +21,6 @@ pub fn ago(timestamp: Option<u64>, now: u64) -> String {
     format!("{}d ago", rounded(hours, 24))
 }
 
-/// How many days ago, rounded as `ago` rounds them: when `ago` says "3d ago", this is 3.
-pub fn days_ago(timestamp: u64, now: u64) -> u64 {
-    rounded(rounded(rounded(now.saturating_sub(timestamp), 60_000), 60), 24)
-}
-
 fn rounded(total: u64, unit: u64) -> u64 {
     (total + unit / 2) / unit
 }
@@ -143,9 +138,6 @@ mod tests {
         assert_eq!(ago(Some(now - 5 * 60_000), now), "5m ago");
         assert_eq!(ago(Some(now - 3 * 3_600_000), now), "3h ago");
         assert_eq!(ago(Some(now - 3 * 24 * 3_600_000), now), "3d ago");
-        let hours = |h: u64| now - h * 3_600_000;
-        assert_eq!((ago(Some(hours(83)), now), days_ago(hours(83), now)), ("3d ago".into(), 3));
-        assert_eq!((ago(Some(hours(84)), now), days_ago(hours(84), now)), ("4d ago".into(), 4));
     }
 
     #[test]

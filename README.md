@@ -16,9 +16,8 @@ the words of every conversation in every folder, then:
 
 Each result shows its title, whether it runs (and whether in the background) and its short
 id; under that its folder and branch, where it matched, when it was last used and its size on
-disk (its transcript and its folder: subagents, large tool output). Ages and sizes are
-coloured: an age up to 3 days bright, under a month dim, under 3 months yellow, older red; a
-size under 10 MB dim, 10 to 100 MB yellow, over 100 MB red.
+disk (its transcript and its folder: subagents, large tool output). Sizes are coloured:
+under 10 MB dim, 10 to 100 MB yellow, over 100 MB red.
 
 It is one small binary with no runtime. It never sends anything anywhere, and changes files
 only when you run `rm` or `keep`.
