@@ -1,6 +1,6 @@
 [package]
 name = "claude-sessions"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.85"
 description = "Search every past Claude Code session from any terminal, and open one where you are."
@@ -15,6 +15,7 @@ anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive"] }
 crossterm = "0.29.0"
 serde_json = { version = "1.0.157", features = ["preserve_order"] }
+unicode-normalization = "0.1.26"
 unicode-width = "0.2.3"
 
 [profile.release]

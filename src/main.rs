@@ -25,14 +25,15 @@ use std::process::ExitCode;
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 
-use crate::search::{index_all, search};
+use crate::search::{Query, index_all, search};
 use crate::system::{home, now_ms, projects_dir, settings_file};
 use crate::text::{ago, printable, short_path};
 use crate::transcripts::Session;
 
 const AFTER_HELP: &str = "\
 In the picker:
-  type        search titles, ids, folders, branches and the conversations
+  type        search titles, ids, folders, branches and the conversations: every word, in
+              any order; \"quoted words\" together
   ↑ ↓         move (also ^P ^N)
   enter       open: a running session comes to the front where it runs (tmux, cmux,
               WezTerm, iTerm2 or Terminal.app); an ended one resumes here, in its folder
@@ -48,7 +49,8 @@ after --: claude-sessions -- keep going";
 #[derive(Parser)]
 #[command(version, about, after_help = AFTER_HELP, args_conflicts_with_subcommands = true)]
 struct Cli {
-    /// Words to search for, as one phrase in any case. Empty lists the newest.
+    /// Words to search for, all of them, in any order; "quoted words" must appear together.
+    /// Case, accents and punctuation do not matter. Empty lists the newest.
     query: Vec<String>,
 
     /// Print the matches instead of picking: id, when, title, folder, tab-separated.
@@ -110,7 +112,7 @@ fn main() -> ExitCode {
 /// The matches as plain rows. Fails (exit 1) when nothing matched, as grep does.
 fn list(query: &str) -> Result<ExitCode> {
     let index = index_all(transcripts::past_sessions(&projects_dir()?));
-    let results = search(&index, None, query, usize::MAX);
+    let results = search(&index, None, &Query::parse(query), usize::MAX);
     let sessions: Vec<&Session> = results.hits.iter().map(|hit| &index[hit.index].session).collect();
     let mut out = std::io::stdout().lock();
     for row in rows(&sessions, &home(), now_ms()) {

@@ -55,11 +55,12 @@ Needs [Claude Code](https://claude.com/claude-code) (`claude` on your PATH).
 ## Use
 
 ```sh
-claude-sessions                  # pick: type to search, enter opens, ^F forks, esc quits
-claude-sessions refund rounding  # start with a query
-claude-sessions --list refund    # plain rows for scripts: id, when, title, folder
-claude-sessions rm 0badc0de      # move a session to the Trash, where it can be restored
-claude-sessions keep             # how long Claude Code keeps sessions; keep 365 to change it
+claude-sessions                      # pick: type to search, enter opens, ^F forks, esc quits
+claude-sessions refund rounding      # start with a query
+claude-sessions '"refund rounding"'  # in quotes: those words together
+claude-sessions --list refund        # plain rows for scripts: id, when, title, folder
+claude-sessions rm 0badc0de          # move a session to the Trash, where it can be restored
+claude-sessions keep                 # how long Claude Code keeps sessions; keep 365 to change it
 claude-sessions --help
 ```
 
@@ -74,6 +75,33 @@ that is a command's name goes after `--`: `claude-sessions -- keep going`.
 Claude Code quietly deletes sessions it has not used for 30 days, each time it starts. Few
 people know. `claude-sessions keep` shows the setting (`cleanupPeriodDays`) and `keep 365` sets
 it, changing nothing else in Claude Code's `settings.json`. A session already deleted is gone.
+
+## Search
+
+You rarely remember how something was said, so a session matches when every word you type is
+in it somewhere, in any order. Case, accents and punctuation do not matter. Words in quotes
+must appear together, as typed.
+
+| You type | Finds a session that says |
+|---|---|
+| `refund rounding` | "the rounding of each refund" |
+| `rounding refund` | "fix the refund rounding bug" |
+| `cafe checkout api` | "Café orders … checkout-API" |
+| `"refund rounding"` | "refund rounding", but not "rounding of each refund" |
+| `fund` | "refund" (part of a word matches) |
+| `refnd` | nothing: typos are not forgiven |
+
+The best fits come first:
+
+1. every word in the title
+2. the conversation says it just as you typed it
+3. the words close together
+4. the words anywhere
+
+Newest first within each. The line under a result shows where it matched, as it was written.
+
+Searched: titles, ids, folders, branches, your prompts and Claude's replies. Not searched:
+tool calls and their output, subagents, and context Claude Code adds to a turn.
 
 ## Notes
 
@@ -109,10 +137,11 @@ never your own.
 Releasing: set the version in `Cargo.toml`, then push a tag `v<version>`. The release
 workflow builds the binary and attaches it to a GitHub release.
 
-The code, by what it owns: `transcripts` reads the sessions, `search` matches them, `live`
-reads what runs now, `open` opens one (the "never twice" rule lives there), `terminals` knows
-where a terminal is and brings it forward, `trash` moves sessions out, `retention` is
-`keep`, `picker` is the screen, `system` runs other programs.
+The code, by what it owns: `transcripts` reads the sessions, `search` matches them
+(`search/normal` is the form text is compared in), `live` reads what runs now, `open` opens
+one (the "never twice" rule lives there), `terminals` knows where a terminal is and brings it
+forward, `trash` moves sessions out, `retention` is `keep`, `picker` is the screen, `system`
+runs other programs.
 
 Split out of [claude-sessions](https://github.com/hesambayat/claude-sessions), a dashboard
 for Claude Code sessions. MIT licensed.

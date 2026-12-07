@@ -17,7 +17,7 @@ use crossterm::{cursor, queue};
 use crate::live::{self, Attention};
 use crate::open::{self, Opened};
 use crate::retention;
-use crate::search::{Indexed, Results, fold_case, index_all, search};
+use crate::search::{Indexed, Query, Results, index_all, search};
 use crate::system::{home, now_ms, projects_dir, settings_file};
 use crate::text::{collapse_whitespace, printable};
 use crate::transcripts::past_sessions;
@@ -70,8 +70,8 @@ enum Outcome {
 struct Picker {
     index: Vec<Indexed>,
     query: String,
-    /// The query `results` are for, as searched (trimmed, lower case); None before a search.
-    searched: Option<String>,
+    /// The query `results` are for; None before a search.
+    searched: Option<Query>,
     results: Results,
     selected: usize,
     /// A running session's state, by session id, as read when the picker started.
@@ -160,14 +160,14 @@ impl Picker {
     /// Searches again if the query changed since the last search, back at its best match. A
     /// query that contains the last one looks only through the last one's matches.
     fn refresh(&mut self) {
-        let needle = fold_case(self.query.trim());
-        if self.searched.as_ref() == Some(&needle) {
+        let query = Query::parse(&self.query);
+        if self.searched.as_ref() == Some(&query) {
             return;
         }
-        let narrower = self.searched.as_ref().is_some_and(|last| !last.is_empty() && needle.contains(last.as_str()));
+        let narrower = self.searched.as_ref().is_some_and(|last| query.narrows(last));
         let within = narrower.then_some(self.results.matching.as_slice());
-        self.results = search(&self.index, within, &self.query, LIMIT);
-        self.searched = Some(needle);
+        self.results = search(&self.index, within, &query, LIMIT);
+        self.searched = Some(query);
         self.selected = 0;
     }
 
