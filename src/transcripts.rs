@@ -23,6 +23,14 @@ pub struct Session {
     /// What it takes on disk, in bytes: its transcript and its folder (subagents, large
     /// tool output).
     pub size: u64,
+    /// The model of its last reply, as Claude Code names it ("claude-opus-5-5"); empty when
+    /// none said.
+    pub model: String,
+    /// The context its last reply was given, in tokens: what the conversation holds now.
+    pub context: Option<u64>,
+    /// How hard the model was asked to think on the last request ("medium"); empty when not
+    /// recorded, as by Claude Code versions before it was.
+    pub effort: String,
     /// The conversation's words: your prompts and Claude's replies.
     pub text: String,
 }
@@ -42,6 +50,8 @@ struct Reading {
     first_prompt: String,
     cwd: String,
     branch: String,
+    model: String,
+    context: Option<u64>,
     words: Vec<String>,
 }
 
@@ -49,7 +59,14 @@ struct Reading {
 /// `None` when it holds no words.
 pub fn read_transcript(id: &str, text: &str, last_at: Option<u64>, size: u64) -> Option<Session> {
     let mut r = Reading::default();
+    // The last request of the conversation itself, not of a subagent or a side task. Only that
+    // one is read: requests are long lines.
+    let mut last_request = None;
     for line in text.lines() {
+        if line.contains("\"type\":\"api-request\"") && line.contains("\"querySource\":\"repl_main_thread\"") {
+            last_request = Some(line);
+            continue;
+        }
         // Cheap pre-filter: most lines are tool output or bookkeeping. Claude Code writes
         // compact JSON, so the tags are found as they are written here.
         if !["\"type\":\"user\"", "\"type\":\"assistant\"", "-title\"", "\"type\":\"agent-name\""]
@@ -76,6 +93,9 @@ pub fn read_transcript(id: &str, text: &str, last_at: Option<u64>, size: u64) ->
                     set_if_nonempty(&mut r.cwd, string("cwd"));
                 }
                 set_if_nonempty(&mut r.branch, string("gitBranch"));
+                if kind == "assistant" {
+                    read_reply_model(&entry, &mut r);
+                }
                 let said = message_text(entry.pointer("/message/content"));
                 if said.is_empty() {
                     continue;
@@ -96,8 +116,39 @@ pub fn read_transcript(id: &str, text: &str, last_at: Option<u64>, size: u64) ->
         Some(name) => one_line(name),
         None => r.first_prompt.chars().take(TITLE_CHARS).collect(),
     };
+    let effort = last_request
+        .and_then(|line| serde_json::from_str::<Value>(line).ok())
+        .and_then(|request| request.pointer("/params/output_config/effort")?.as_str().map(str::to_string))
+        .unwrap_or_default();
     let text = r.words.join("\n\n");
-    Some(Session { id: id.to_string(), title, cwd: r.cwd, branch: r.branch, last_at, size, text })
+    Some(Session {
+        id: id.to_string(),
+        title,
+        cwd: r.cwd,
+        branch: r.branch,
+        last_at,
+        size,
+        model: r.model,
+        context: r.context,
+        effort,
+        text,
+    })
+}
+
+/// A reply's model and the context it was given: its input, read from the cache or not.
+/// Claude Code's own stand-in replies (errors, interruptions) name the model `<synthetic>`
+/// and say nothing of the conversation, so they are skipped.
+fn read_reply_model(entry: &Value, r: &mut Reading) {
+    let model = entry.pointer("/message/model").and_then(Value::as_str).unwrap_or("");
+    if model.is_empty() || model.starts_with('<') {
+        return;
+    }
+    model.clone_into(&mut r.model);
+    let usage = |key: &str| entry.pointer(&format!("/message/usage/{key}")).and_then(Value::as_u64).unwrap_or(0);
+    let tokens = usage("input_tokens") + usage("cache_creation_input_tokens") + usage("cache_read_input_tokens");
+    if tokens > 0 {
+        r.context = Some(tokens);
+    }
 }
 
 /// How much of the first prompt titles a session that has no title of its own.
@@ -264,6 +315,45 @@ mod tests {
         .join("\n");
         assert_eq!(read_transcript("id", &text, None, 0).unwrap().title, "My name");
         assert_eq!(read_transcript("id", "", None, 0), None);
+    }
+
+    #[test]
+    fn the_last_real_reply_says_the_model_and_the_context() {
+        let reply = |model: &str, input: u64, read: u64| {
+            line(serde_json::json!({"type":"assistant","message":{"model":model,"content":"ok",
+                "usage":{"input_tokens":input,"cache_creation_input_tokens":100,"cache_read_input_tokens":read,"output_tokens":9}}}))
+        };
+        let text = [
+            line(serde_json::json!({"type":"user","message":{"content":"hello"}})),
+            reply("claude-sonnet-5-5", 10, 1_000),
+            reply("claude-opus-5-5", 20, 215_000),
+            // An interruption: Claude Code's stand-in, which says nothing of the conversation.
+            line(serde_json::json!({"type":"assistant","message":{"model":"<synthetic>","content":"No response","usage":{"input_tokens":0}}})),
+        ]
+        .join("\n");
+        let session = read_transcript("id", &text, None, 0).unwrap();
+        assert_eq!((session.model.as_str(), session.context), ("claude-opus-5-5", Some(215_120)));
+        assert_eq!(session.effort, "", "no request recorded");
+    }
+
+    #[test]
+    fn the_effort_is_the_last_request_of_the_conversation_itself() {
+        let request = |source: &str, effort: &str| {
+            line(
+                serde_json::json!({"type":"api-request","querySource":source,"params":{"model":"claude-opus-5-5","output_config":{"effort":effort}}}),
+            )
+        };
+        let text = [
+            request("repl_main_thread", "low"),
+            line(serde_json::json!({"type":"user","message":{"content":"hello"}})),
+            request("repl_main_thread", "medium"),
+            request("agent:explore", "high"),
+        ]
+        .join("\n");
+        assert_eq!(read_transcript("id", &text, None, 0).unwrap().effort, "medium");
+        let quiet =
+            read_transcript("id", &line(serde_json::json!({"type":"user","message":{"content":"hi"}})), None, 0);
+        assert_eq!(quiet.map(|s| (s.model, s.context)), Some((String::new(), None)));
     }
 
     #[test]

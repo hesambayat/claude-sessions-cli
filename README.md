@@ -2,6 +2,9 @@
 
 Search every past Claude Code session from any terminal, and open one where you are.
 
+Claude Code deletes sessions it has not used for 30 days. `claude-sessions keep 365` keeps
+them for a year.
+
 ![Searching for "refund", then "cookie", in made-up sessions](demo/demo.gif)
 
 Claude Code's own `claude --resume` lists the sessions of one folder by title. This searches
@@ -14,41 +17,31 @@ the words of every conversation in every folder, then:
 - **^F** forks it: a new session that continues from it (`--fork-session`).
 - **^Y** copies its id.
 
-Each result shows its title, whether it runs (and whether in the background) and its short
-id; under that its folder and branch, where it matched, when it was last used and its size on
-disk (its transcript and its folder: subagents, large tool output). Sizes are coloured:
-under 10 MB dim, 10 to 100 MB yellow, over 100 MB red.
+Each result shows its title, short id, state and when it was last used; under that, its
+folder and branch, then where it matched, or with no search its size, model, effort and
+context tokens. `--help` explains the colours.
 
 It is one small binary with no runtime. It never sends anything anywhere, and changes files
 only when you run `rm` or `keep`.
 
+Not an official Anthropic product: a community tool, not affiliated with or endorsed by
+Anthropic. Claude and Claude Code are trademarks of Anthropic. It reads Claude Code's own
+files, whose format Anthropic may change at any time, so an update to Claude Code can break it
+until this catches up.
+
 ## Install
 
-One file, nothing else to install. Pick your system: the line puts `claude-sessions` in
-`/usr/local/bin`.
-
-### macOS (Apple silicon and Intel)
-
 ```sh
-curl -fsSL https://github.com/hesambayat/claude-sessions-cli/releases/latest/download/claude-sessions-macos.tar.gz | sudo tar -xz -C /usr/local/bin claude-sessions
+curl -fsSL https://raw.githubusercontent.com/hesambayat/claude-sessions-cli/main/install.sh | sh
 ```
 
-A binary downloaded in a browser instead is blocked once as unsigned; allow it with
-`xattr -d com.apple.quarantine /usr/local/bin/claude-sessions`.
+macOS (Apple silicon and Intel) and Linux (x86_64, arm64). It downloads the latest release,
+checks its SHA-256, and puts the one binary in `~/.local/bin`: no password, nothing else
+installed. Run it again to update. `CLAUDE_SESSIONS_INSTALL_DIR` puts it elsewhere.
 
-### Linux x86_64
-
-```sh
-curl -fsSL https://github.com/hesambayat/claude-sessions-cli/releases/latest/download/claude-sessions-linux-x86_64.tar.gz | sudo tar -xz -C /usr/local/bin claude-sessions
-```
-
-### Linux arm64
-
-```sh
-curl -fsSL https://github.com/hesambayat/claude-sessions-cli/releases/latest/download/claude-sessions-linux-arm64.tar.gz | sudo tar -xz -C /usr/local/bin claude-sessions
-```
-
-### From source
+Or download a binary from [Releases](https://github.com/hesambayat/claude-sessions-cli/releases)
+and put it on your PATH; on macOS, one downloaded in a browser is blocked once as unsigned:
+allow it with `xattr -d com.apple.quarantine claude-sessions`. Or build it:
 
 ```sh
 cargo install --git https://github.com/hesambayat/claude-sessions-cli

@@ -45,7 +45,9 @@ In the picker:
   esc, ^C     quit
 
 Colours (NO_COLOR turns them off):
+  state       running green, idle yellow, needs you red
   size        under 10 MB dim, 10 to 100 MB yellow, over 100 MB red
+  context     under 200k tokens dim, 200k to 500k yellow, over 500k red
 
 Claude Code deletes sessions it has not used for 30 days, unless told otherwise: see
 claude-sessions keep. A query that starts with - or is a command's name (rm, keep, help) goes

@@ -15,6 +15,9 @@ pub fn session(id: &str, title: &str, text: &str, last_at: u64) -> Session {
         branch: "main".into(),
         last_at: Some(last_at),
         size: 0,
+        model: String::new(),
+        context: None,
+        effort: String::new(),
         text: text.into(),
     }
 }

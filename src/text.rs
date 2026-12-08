@@ -25,7 +25,7 @@ fn rounded(total: u64, unit: u64) -> u64 {
     (total + unit / 2) / unit
 }
 
-/// A size as people read it: "812 B", "4.2 KB", "38 MB", "1.1 GB" (1 KB is 1000 bytes, as
+/// A size as people read it: "812B", "4.2KB", "38MB", "1.1GB" (1 KB is 1000 bytes, as
 /// Finder and most tools on Linux count).
 pub fn size(bytes: u64) -> String {
     let units = ["B", "KB", "MB", "GB", "TB"];
@@ -35,10 +35,31 @@ pub fn size(bytes: u64) -> String {
         value /= 1000.0;
         unit += 1;
     }
-    if unit == 0 || value >= 9.95 {
-        format!("{value:.0} {}", units[unit])
-    } else {
-        format!("{value:.1} {}", units[unit])
+    if unit == 0 || value >= 9.95 { format!("{value:.0}{}", units[unit]) } else { format!("{value:.1}{}", units[unit]) }
+}
+
+/// A model as people say it: "claude-opus-5-5" is "opus 5.5", "claude-3-5-sonnet-20241022"
+/// "sonnet 3.5". The release date and a context note ("[1m]") are left out. A name in another
+/// shape is kept as it is.
+pub fn model_name(id: &str) -> String {
+    let bare = id.split('[').next().unwrap_or(id);
+    let Some(rest) = bare.strip_prefix("claude-") else { return id.to_string() };
+    let parts: Vec<&str> = rest.split('-').collect();
+    let numeric = |p: &&str| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit());
+    let family: Vec<&str> = parts.iter().copied().filter(|p| !numeric(p)).collect();
+    let version: Vec<&str> = parts.iter().copied().filter(|p| numeric(p) && p.len() < 8).collect();
+    match (family.as_slice(), version.is_empty()) {
+        ([family], false) => format!("{family} {}", version.join(".")),
+        _ => id.to_string(),
+    }
+}
+
+/// A count of tokens, short: "812", "24k", "216k", "1.2M".
+pub fn tokens(count: u64) -> String {
+    match count {
+        ..1_000 => count.to_string(),
+        1_000..999_500 => format!("{}k", (count + 500) / 1_000),
+        _ => format!("{:.1}M", count as f64 / 1_000_000.0),
     }
 }
 
@@ -143,7 +164,21 @@ mod tests {
     #[test]
     fn sizes_read_like_a_file_manager_says_them() {
         let said: Vec<String> = [0, 812, 4_200, 38_000_000, 999_999, 1_100_000_000].map(size).to_vec();
-        assert_eq!(said, ["0 B", "812 B", "4.2 KB", "38 MB", "1.0 MB", "1.1 GB"]);
+        assert_eq!(said, ["0B", "812B", "4.2KB", "38MB", "1.0MB", "1.1GB"]);
+    }
+
+    #[test]
+    fn models_and_tokens_read_short() {
+        let names = [
+            "claude-opus-5-5",
+            "claude-opus-5[1m]",
+            "claude-3-5-sonnet-20241022",
+            "claude-haiku-4-5-20251001",
+            "gpt-x",
+        ];
+        assert_eq!(names.map(model_name), ["opus 5.5", "opus 5", "sonnet 3.5", "haiku 4.5", "gpt-x"]);
+        let counts = [812, 24_400, 215_597, 999_499, 999_500, 1_240_000];
+        assert_eq!(counts.map(tokens), ["812", "24k", "216k", "999k", "1.0M", "1.2M"]);
     }
 
     #[test]

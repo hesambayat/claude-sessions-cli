@@ -25,6 +25,9 @@ use crate::transcripts::past_sessions;
 use keys::Action;
 use view::{Line, Row, Screen, Tone};
 
+/// The frames of the spinner shown while the sessions are read.
+const SPINNER: &str = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏";
+
 /// Results kept for the list: enough to scroll through, few enough to draw at once.
 const LIMIT: usize = 200;
 
@@ -80,6 +83,8 @@ struct Picker {
     /// The sessions known to run in the background, as read when the picker started.
     background: HashSet<String>,
     message: String,
+    /// While the sessions are read: the list is not empty, it is not there yet.
+    loading: bool,
     home: String,
     kept_days: u64,
     /// NO_COLOR (https://no-color.org) turns colours off; bold, dim and the cursor stay.
@@ -100,18 +105,29 @@ pub fn run(query: String) -> Result<Option<String>> {
         selected: 0,
         live: HashMap::new(),
         background: HashSet::new(),
-        message: "Reading your sessions…".into(),
+        message: String::new(),
+        loading: true,
         home: home(),
         kept_days: retention::DEFAULT_DAYS,
         colour: std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty()),
     };
-    p.draw()?;
-    // What runs is read while the transcripts load: both take a moment.
-    let (index, live) = std::thread::scope(|scope| {
+    // The transcripts and what runs are read on their own threads, both at once; meanwhile a
+    // spinner says the picker is reading, not that there is nothing.
+    let (index, live) = std::thread::scope(|scope| -> Result<_> {
         let live = scope.spawn(live::read);
-        let index = index_all(past_sessions(&projects));
-        (index, live.join().ok().and_then(Result::ok))
-    });
+        let index = scope.spawn(|| index_all(past_sessions(&projects)));
+        for frame in SPINNER.chars().cycle() {
+            if index.is_finished() && live.is_finished() {
+                break;
+            }
+            p.message = format!("{frame} Reading your sessions…");
+            p.draw()?;
+            std::thread::sleep(Duration::from_millis(80));
+        }
+        let index = index.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+        Ok((index, live.join().ok().and_then(Result::ok)))
+    })?;
+    p.loading = false;
     p.index = index;
     if let Some(live) = live {
         p.live = live.attention();
@@ -228,6 +244,7 @@ impl Picker {
             live: &self.live,
             background: &self.background,
             message: &self.message,
+            loading: self.loading,
             home: &self.home,
             now: now_ms(),
             kept_days: self.kept_days,

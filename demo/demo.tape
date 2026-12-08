@@ -5,7 +5,7 @@ Output demo/demo.gif
 Set Shell "bash"
 Set FontSize 18
 Set Width 1100
-Set Height 300
+Set Height 380
 Set Padding 20
 Set TypingSpeed 90ms
 
@@ -17,7 +17,7 @@ Show
 Type "claude-sessions"
 Sleep 400ms
 Enter
-Sleep 1.5s
+Sleep 3.5s
 Type "refund"
 Sleep 2s
 Down
